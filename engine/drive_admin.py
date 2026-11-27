@@ -14,7 +14,9 @@ from record import (
     APIError,
     DRIVE_API,
     DRIVE_FOLDER_MIME,
+    NetworkError,
     api_request,
+    drive_accounts,
     drive_children,
     drive_folders,
     ensure_drive_folder,
@@ -112,15 +114,16 @@ def probe_drive_duration(file_id, token):
     return duration_seconds
 
 
-def backfill_durations(token):
+def backfill_durations(token, drive_account="drive1"):
     updated = 0
     unavailable = 0
     checked = 0
     after = None
     while True:
-        path = "/api/internal/recordings/missing-duration"
+        parameters = {"drive_account": drive_account}
         if after:
-            path += "?" + urllib.parse.urlencode({"after": after})
+            parameters["after"] = after
+        path = "/api/internal/recordings/missing-duration?" + urllib.parse.urlencode(parameters)
         recordings = dashboard_request(path).get("recordings", [])
         if not recordings:
             break
@@ -419,7 +422,7 @@ def consolidate_drive_folders(token, dashboard_usernames, recording_usernames):
     )
 
 
-def organize_recordings(token):
+def organize_recordings(token, drive_account="drive1"):
     moved = 0
     already_organized = 0
     unavailable = 0
@@ -443,9 +446,10 @@ def organize_recordings(token):
         raise RuntimeError("Dashboard returned an invalid account list")
     after = None
     while True:
-        path = "/api/internal/recordings/organize"
+        parameters = {"drive_account": drive_account}
         if after:
-            path += "?" + urllib.parse.urlencode({"after": after})
+            parameters["after"] = after
+        path = "/api/internal/recordings/organize?" + urllib.parse.urlencode(parameters)
         recordings = dashboard_request(path).get("recordings", [])
         if not isinstance(recordings, list):
             raise RuntimeError("Dashboard returned an invalid recording list")
@@ -580,7 +584,7 @@ def delete_recording(file_id, token):
     print(f"RESULT: recording deleted from Google Drive and dashboard: {record['filename']}")
 
 
-def fetch_storage_usage(token):
+def fetch_storage_usage(token, account_name):
     status, _, raw = api_request(
         f"{DRIVE_API}/about?fields=storageQuota",
         headers={"Authorization": f"Bearer {token}"},
@@ -595,7 +599,11 @@ def fetch_storage_usage(token):
     if not endpoint or not dashboard_token:
         raise RuntimeError("Both dashboard URL and dashboard API token are required")
     print(f"::add-mask::{dashboard_token}")
-    payload = {"usage_bytes": usage, "limit_bytes": int(limit) if limit else None}
+    payload = {
+        "account": account_name,
+        "usage_bytes": usage,
+        "limit_bytes": int(limit) if limit else None,
+    }
     status, _, _ = api_request(
         endpoint + "/api/internal/drive-storage",
         method="POST",
@@ -607,7 +615,36 @@ def fetch_storage_usage(token):
     )
     if status not in {200, 202}:
         raise RuntimeError(f"Dashboard storage update failed (HTTP {status})")
-    print(f"RESULT: storage usage reported ({usage} of {limit or 'unlimited'} bytes)")
+    print(
+        f"RESULT: [{account_name}] storage usage reported "
+        f"({usage} of {limit or 'unlimited'} bytes)"
+    )
+
+
+def report_storage_error(account_name, error):
+    endpoint = os.environ.get("DASHBOARD_API_URL", "").rstrip("/")
+    dashboard_token = os.environ.get("DASHBOARD_API_TOKEN", "")
+    if not endpoint or not dashboard_token:
+        raise RuntimeError("Both dashboard URL and dashboard API token are required")
+    if isinstance(error, APIError):
+        detail = f"Google API returned HTTP {error.status_code}"
+    elif isinstance(error, NetworkError):
+        detail = "Google API network request failed"
+    else:
+        detail = "Google Drive account could not be checked"
+    payload = {"account": account_name, "error": detail}
+    status, _, _ = api_request(
+        endpoint + "/api/internal/drive-storage",
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {dashboard_token}",
+            "Content-Type": "application/json",
+        },
+        body=json.dumps(payload).encode(),
+    )
+    if status not in {200, 202}:
+        raise RuntimeError(f"Dashboard storage update failed (HTTP {status})")
+    print(f"WARNING: [{account_name}] {detail}")
 
 
 def main():
@@ -615,17 +652,43 @@ def main():
         raise RuntimeError("Usage: drive_admin.py ACTION [DRIVE_ID]")
     action = sys.argv[1]
     drive_id = sys.argv[2] if len(sys.argv) == 3 else ""
-    token = refresh_token()
-    if action == "backfill-durations" and not drive_id:
-        backfill_durations(token)
-    elif action == "organize" and not drive_id:
-        organize_recordings(token)
-    elif action == "storage-usage" and not drive_id:
-        fetch_storage_usage(token)
-    elif action == "delete" and drive_id:
-        delete_recording(drive_id, token)
-    else:
+    accounts = drive_accounts()
+    accounts_by_name = {account["name"]: account for account in accounts}
+    if action == "delete" and drive_id:
+        recording = dashboard_request(
+            "/api/internal/recordings/" + urllib.parse.quote(drive_id, safe="")
+        )
+        account_name = recording.get("drive_account") or accounts[0]["name"]
+        account = accounts_by_name.get(account_name)
+        if not account:
+            raise RuntimeError(f"Drive account {account_name} is not configured")
+        delete_recording(drive_id, refresh_token(account))
+        return
+    if action not in {"backfill-durations", "organize", "storage-usage"} or drive_id:
         raise ValueError("Unsupported Drive maintenance action")
+
+    failures = []
+    for account in accounts:
+        account_name = account["name"]
+        print(f"RESULT: running {action} for Drive account {account_name}")
+        try:
+            token = refresh_token(account)
+            if action == "backfill-durations":
+                backfill_durations(token, account_name)
+            elif action == "organize":
+                organize_recordings(token, account_name)
+            else:
+                fetch_storage_usage(token, account_name)
+        except (APIError, NetworkError, OSError, RuntimeError, ValueError) as exc:
+            failures.append(account_name)
+            if action == "storage-usage":
+                report_storage_error(account_name, exc)
+            else:
+                print(f"WARNING: {action} failed for Drive account {account_name}")
+    if failures:
+        raise RuntimeError(
+            f"{action} failed for {len(failures)} configured Drive account(s)"
+        )
 
 
 if __name__ == "__main__":

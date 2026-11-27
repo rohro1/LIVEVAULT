@@ -1,0 +1,22 @@
+[
+  {
+    "name": "drive1",
+    "refresh_token": "EXISTING_DRIVE_REFRESH_TOKEN"
+  },
+  {
+    "name": "drive2",
+    "refresh_token": "REFRESH_TOKEN_FOR_SECOND_GOOGLE_ACCOUNT"
+  },
+  {
+    "name": "drive3",
+    "refresh_token": "REFRESH_TOKEN_FOR_THIRD_GOOGLE_ACCOUNT"
+  },
+  {
+    "name": "drive4",
+    "refresh_token": "REFRESH_TOKEN_FOR_FOURTH_GOOGLE_ACCOUNT"
+  },
+  {
+    "name": "drive5",
+    "refresh_token": "REFRESH_TOKEN_FOR_FIFTH_GOOGLE_ACCOUNT"
+  }
+]

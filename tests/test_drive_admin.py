@@ -105,7 +105,7 @@ class DriveAdminTests(unittest.TestCase):
 
         def dashboard_request(path, method="GET", body=None):
             requests.append((path, method, body))
-            if path.endswith("missing-duration"):
+            if "/missing-duration?" in path:
                 return {"recordings": [recording]}
             return {"ok": True}
 
@@ -138,7 +138,7 @@ class DriveAdminTests(unittest.TestCase):
 
         def dashboard_request(path, method="GET", body=None):
             requests.append((path, method, body))
-            if path.endswith("missing-duration"):
+            if "/missing-duration?" in path:
                 return {"recordings": [recording]}
             return {"ok": True}
 

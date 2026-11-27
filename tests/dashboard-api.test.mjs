@@ -42,6 +42,7 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
     },
   ]));
   const recordings = new Map(initialRecordings.map((recording) => [recording.drive_id, recording]));
+  const dashboardSettings = new Map();
   const activity = [];
   const queries = [];
   let manualDispatchedAt = null;
@@ -49,6 +50,7 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
     accounts,
     accountStatuses,
     activity,
+    dashboardSettings,
     queries,
     prepare(sql) {
       let values = [];
@@ -63,6 +65,19 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
         async first() {
           if (sql.includes("SELECT value FROM dashboard_settings WHERE key = 'accounts_initialized'")) {
             return { value: "1" };
+          }
+          if (sql.includes("SELECT value FROM dashboard_settings WHERE key = ?")) {
+            return dashboardSettings.has(values[0])
+              ? { value: dashboardSettings.get(values[0]) }
+              : null;
+          }
+          if (sql.includes("SELECT value FROM dashboard_settings WHERE key = 'drive_storage'")) {
+            return dashboardSettings.has("drive_storage")
+              ? { value: dashboardSettings.get("drive_storage") }
+              : null;
+          }
+          if (sql.includes("SELECT id FROM activity_logs ORDER BY id DESC")) {
+            return null;
           }
           if (sql.includes("SELECT accounts.active, account_status.checked_at")) {
             return accounts.get(values[0]) || null;
@@ -106,6 +121,18 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
                 .map((username) => ({ username })),
             };
           }
+          if (sql.includes("SELECT DISTINCT drive_account FROM recordings")) {
+            return {
+              results: [...new Set([...recordings.values()].map(
+                (recording) => recording.drive_account || "drive1",
+              ))].sort().map((drive_account) => ({ drive_account })),
+            };
+          }
+          if (sql.includes("SELECT key, value FROM dashboard_settings")) {
+            return {
+              results: [...dashboardSettings].map(([key, value]) => ({ key, value })),
+            };
+          }
           if (sql.includes("FROM accounts LEFT JOIN account_status")) {
             return {
               results: [...accounts].map(([username, account]) => ({
@@ -120,6 +147,13 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
             return {
               results: [...accounts]
                 .filter(([, account]) => account.active === 1)
+                .map(([username]) => ({ username })),
+            };
+          }
+          if (sql.includes("SELECT username FROM accounts WHERE active != ?")) {
+            return {
+              results: [...accounts]
+                .filter(([, account]) => account.active !== values[0])
                 .map(([username]) => ({ username })),
             };
           }
@@ -148,8 +182,11 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
           if (sql.includes("SELECT drive_id, username, started_at, filename")) {
             let rows = [...recordings.values()]
               .sort((a, b) => a.drive_id.localeCompare(b.drive_id));
+            rows = rows.filter((recording) =>
+              (recording.drive_account || "drive1") === values[0]
+            );
             if (sql.includes("drive_id > ?")) {
-              rows = rows.filter((recording) => recording.drive_id > values[0]);
+              rows = rows.filter((recording) => recording.drive_id > values[1]);
             }
             return {
               results: rows.slice(0, 200).map(({
@@ -165,8 +202,11 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
               .filter((recording) => recording.duration_seconds == null ||
                 recording.duration_seconds <= 0)
               .sort((a, b) => a.drive_id.localeCompare(b.drive_id));
+            missing = missing.filter((recording) =>
+              (recording.drive_account || "drive1") === values[0]
+            );
             if (sql.includes("drive_id > ?")) {
-              missing = missing.filter((recording) => recording.drive_id > values[0]);
+              missing = missing.filter((recording) => recording.drive_id > values[1]);
             }
             return {
               results: missing.slice(0, 200)
@@ -193,6 +233,41 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
               return { meta: { changes: 0 } };
             }
             manualDispatchedAt = values[0];
+            return { meta: { changes: 1 } };
+          }
+          if (sql.includes("UPDATE accounts SET active = ? WHERE active != ?")) {
+            let changes = 0;
+            for (const account of accounts.values()) {
+              if (account.active !== values[0]) {
+                account.active = values[0];
+                changes += 1;
+              }
+            }
+            return { meta: { changes } };
+          }
+          if (sql.includes("UPDATE account_status SET recorder_status = 'idle'")) {
+            if (values.length) {
+              const status = accountStatuses.get(values[0]);
+              if (status) {
+                accountStatuses.set(values[0], {
+                  ...status,
+                  recorder_status: "idle",
+                  recording_started_at: null,
+                });
+              }
+              return { meta: { changes: Number(Boolean(status)) } };
+            }
+            for (const [username, status] of accountStatuses) {
+              accountStatuses.set(username, {
+                ...status,
+                recorder_status: "idle",
+                recording_started_at: null,
+              });
+            }
+            return { meta: { changes: accountStatuses.size } };
+          }
+          if (sql.includes("INSERT INTO dashboard_settings")) {
+            dashboardSettings.set(values[0], values[1]);
             return { meta: { changes: 1 } };
           }
           if (sql.includes("DELETE FROM accounts WHERE username")) {
@@ -235,6 +310,9 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
           if (sql.includes("INSERT INTO activity_logs")) {
             activity.unshift({ username: values[0], message: values[1] });
             return { meta: { changes: 1 } };
+          }
+          if (sql.includes("DELETE FROM activity_logs WHERE id <= ?")) {
+            return { meta: { changes: 0 } };
           }
           if (sql.includes("DELETE FROM activity_logs")) {
             return { meta: { changes: 0 } };
@@ -281,6 +359,44 @@ async function checkAccounts(env, body = {}) {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
+    }),
+    env,
+  });
+}
+
+async function setAllAccounts(env, active) {
+  return onRequest({
+    request: new Request("https://livevault.example/api/accounts/bulk", {
+      method: "POST",
+      headers: {
+        Cookie: await sessionCookie(),
+        Origin: "https://livevault.example",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ active }),
+    }),
+    env,
+  });
+}
+
+async function reportDriveStorage(env, value) {
+  return onRequest({
+    request: new Request("https://livevault.example/api/internal/drive-storage", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer dashboard-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(value),
+    }),
+    env,
+  });
+}
+
+async function getDriveStorage(env) {
+  return onRequest({
+    request: new Request("https://livevault.example/api/drive-storage", {
+      headers: { Cookie: await sessionCookie() },
     }),
     env,
   });
@@ -520,6 +636,94 @@ test("per-account refresh only dispatches the requested active account", async (
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("bulk pause and resume updates every account and requests one immediate check", async () => {
+  const database = createDatabase([
+    {
+      username: "alice",
+      active: 1,
+      recorder_status: "recording",
+      recording_started_at: "2026-11-27T12:00:00.000Z",
+    },
+    { username: "bob", active: 1 },
+  ]);
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url: String(url), method: options.method, body: options.body });
+    if (String(url).endsWith("/actions/variables/TRACKED") && options.method === "GET") {
+      return new Response(JSON.stringify({ value: "alice,bob" }), { status: 200 });
+    }
+    return new Response(null, { status: 204 });
+  };
+
+  try {
+    const paused = await setAllAccounts(createEnvironment(database), false);
+    assert.equal(paused.status, 200);
+    assert.deepEqual(await paused.json(), { ok: true, changed: 2, check_queued: false });
+    assert.deepEqual([...database.accounts.values()].map(({ active }) => active), [0, 0]);
+    assert.equal(database.accountStatuses.get("alice").recorder_status, "idle");
+    const trackedUpdate = calls.find(({ url, method }) =>
+      url.endsWith("/actions/variables/TRACKED") && method === "PATCH"
+    );
+    assert.deepEqual(JSON.parse(trackedUpdate.body), { name: "TRACKED", value: "" });
+
+    calls.length = 0;
+    const resumed = await setAllAccounts(createEnvironment(database), true);
+    assert.equal(resumed.status, 200);
+    assert.deepEqual(await resumed.json(), { ok: true, changed: 2, check_queued: true });
+    assert.deepEqual([...database.accounts.values()].map(({ active }) => active), [1, 1]);
+    assert.ok(calls.some(({ url }) =>
+      url.endsWith("/actions/workflows/monitor.yml/dispatches")
+    ));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("per-Drive storage reports preserve last known usage when refresh fails", async () => {
+  const database = createDatabase();
+  const env = createEnvironment(database);
+  const success = await reportDriveStorage(env, {
+    account: "drive2",
+    usage_bytes: 12_345,
+    limit_bytes: 50_000,
+  });
+  assert.equal(success.status, 200);
+
+  const failure = await reportDriveStorage(env, {
+    account: "drive2",
+    error: "Google Drive account could not be checked",
+  });
+  assert.equal(failure.status, 200);
+
+  const response = await getDriveStorage(env);
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.accounts.length, 1);
+  assert.equal(result.accounts[0].account, "drive2");
+  assert.equal(result.accounts[0].status, "error");
+  assert.equal(result.accounts[0].usage_bytes, 12_345);
+  assert.equal(result.accounts[0].limit_bytes, 50_000);
+});
+
+test("drive1 storage refresh errors retain legacy single-Drive measurements", async () => {
+  const database = createDatabase();
+  database.dashboardSettings.set("drive_storage", JSON.stringify({
+    usage_bytes: 22_000,
+    limit_bytes: 60_000,
+    updated_at: "2026-11-26T12:00:00.000Z",
+  }));
+  const response = await reportDriveStorage(createEnvironment(database), {
+    account: "drive1",
+    error: "Google Drive account could not be checked",
+  });
+  assert.equal(response.status, 200);
+  const storage = JSON.parse(database.dashboardSettings.get("drive_storage:drive1"));
+  assert.equal(storage.usage_bytes, 22_000);
+  assert.equal(storage.limit_bytes, 60_000);
+  assert.equal(storage.status, "error");
 });
 
 test("removing an account immediately makes it inactive to recorder workers and logs the stop request", async () => {
@@ -775,7 +979,7 @@ test("recordings paginate and combine column filters with New York date bounds",
     "?account=alice&started_from=2026-03-08&started_to=2026-03-08" +
       "&uploaded_from=2026-03-08&uploaded_to=2026-03-08&part=2" +
       "&size_min=10&size_max=20&drive=part002&duration_min=15" +
-      "&duration_max=30&search=alice&page=2&sort=started_asc",
+      "&duration_max=30&search=alice&drive_account=drive2&page=2&sort=started_asc",
   );
   const result = await response.json();
   const listQuery = database.queries.find(({ sql }) => sql.includes("LIMIT ? OFFSET ?"));
@@ -795,10 +999,12 @@ test("recordings paginate and combine column filters with New York date bounds",
   assert.match(listQuery.sql, /file_size >= \?/);
   assert.match(listQuery.sql, /instr\(lower\(filename\), lower\(\?\)\)/);
   assert.match(listQuery.sql, /duration_seconds >= \?/);
+  assert.match(listQuery.sql, /drive_account = \?/);
   assert.match(listQuery.sql, /ORDER BY started_at ASC/);
-  assert.equal(listQuery.bindings[1], "20260308");
-  assert.equal(listQuery.bindings[3], "2026-03-08T05:00:00.000Z");
-  assert.equal(listQuery.bindings[4], "2026-03-09T04:00:00.000Z");
+  assert.equal(listQuery.bindings[1], "drive2");
+  assert.equal(listQuery.bindings[2], "20260308");
+  assert.equal(listQuery.bindings[4], "2026-03-08T05:00:00.000Z");
+  assert.equal(listQuery.bindings[5], "2026-03-09T04:00:00.000Z");
   assert.ok(countQuery);
   assert.ok(countQuery.sql.includes("duration_seconds <= ?"));
 });

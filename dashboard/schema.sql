@@ -14,11 +14,14 @@ CREATE TABLE IF NOT EXISTS recordings (
   drive_url TEXT NOT NULL,
   file_size INTEGER NOT NULL,
   duration_seconds REAL NOT NULL DEFAULT 0,
+  drive_account TEXT NOT NULL DEFAULT 'drive1',
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
 CREATE INDEX IF NOT EXISTS recordings_created_at_idx
   ON recordings(created_at DESC);
+CREATE INDEX IF NOT EXISTS recordings_drive_account_idx
+  ON recordings(drive_account, drive_id);
 
 CREATE TABLE IF NOT EXISTS login_attempts (
   ip_hash TEXT PRIMARY KEY,

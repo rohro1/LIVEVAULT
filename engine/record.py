@@ -27,6 +27,9 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 CHUNK_SIZE = 8 * 1024 * 1024
 MAX_RUNTIME_SECONDS = 345 * 60
 ACCOUNT_CHECK_INTERVAL_SECONDS = 5
+PRIMARY_DRIVE_ACCOUNT = "drive1"
+MAX_DRIVE_ACCOUNTS = 5
+DEFAULT_DRIVE_MIN_FREE_BYTES = 2 * 1024**3
 _LAST_ACCOUNT_STATE = {}
 
 
@@ -47,9 +50,10 @@ class NetworkError(RuntimeError):
 
 
 class APIError(RuntimeError):
-    def __init__(self, status_code):
+    def __init__(self, status_code, response_body=""):
         super().__init__(f"Remote API request failed (HTTP {status_code})")
         self.status_code = status_code
+        self.response_body = response_body
 
 
 class CaptureStartupError(RuntimeError):
@@ -67,11 +71,10 @@ def api_request(url, method="GET", headers=None, body=None, timeout=60):
         if exc.code == 308:
             return exc.code, exc.headers, exc.read()
         try:
-            body = exc.read().decode("utf-8", "replace")[:1000]
+            response_body = exc.read().decode("utf-8", "replace")[:1000]
         except Exception:
-            body = "<could not read response body>"
-        print(f"::warning::Google API error body (HTTP {exc.code}): {body}")
-        raise APIError(exc.code) from None
+            response_body = ""
+        raise APIError(exc.code, response_body) from None
     except urllib.error.URLError as exc:
         raise NetworkError(f"Network request failed ({exc.reason.__class__.__name__})") from None
     except TimeoutError:
@@ -154,15 +157,76 @@ def refresh_tracked_user(host_key, repo, token, secret):
     return username
 
 
-def refresh_token():
+def drive_accounts():
+    raw = os.environ.get("DRIVE_ACCOUNTS", "").strip()
+    if not raw:
+        return [{
+            "name": PRIMARY_DRIVE_ACCOUNT,
+            "client_id": os.environ.get("DRIVE_CLIENT_ID", ""),
+            "client_secret": os.environ.get("DRIVE_CLIENT_SECRET", ""),
+            "refresh_token": os.environ.get("DRIVE_REFRESH_TOKEN", ""),
+        }]
+    try:
+        configured = json.loads(raw)
+    except json.JSONDecodeError:
+        raise RuntimeError("DRIVE_ACCOUNTS must contain valid JSON") from None
+    if (
+        not isinstance(configured, list)
+        or not 1 <= len(configured) <= MAX_DRIVE_ACCOUNTS
+    ):
+        raise RuntimeError("DRIVE_ACCOUNTS must contain between 1 and 5 accounts")
+    default_client_id = os.environ.get("DRIVE_CLIENT_ID", "")
+    default_client_secret = os.environ.get("DRIVE_CLIENT_SECRET", "")
+    accounts = []
+    seen = set()
+    for item in configured:
+        if not isinstance(item, dict):
+            raise RuntimeError("Each DRIVE_ACCOUNTS entry must be an object")
+        name = item.get("name")
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[a-z0-9_-]{1,32}", name)
+            or name in seen
+        ):
+            raise RuntimeError("Drive account names must be unique and use letters, numbers, _ or -")
+        seen.add(name)
+        account = {
+            "name": name,
+            "client_id": item.get("client_id") or default_client_id,
+            "client_secret": item.get("client_secret") or default_client_secret,
+            "refresh_token": item.get("refresh_token", ""),
+        }
+        missing = [
+            key for key in ("client_id", "client_secret", "refresh_token")
+            if not isinstance(account[key], str) or not account[key].strip()
+        ]
+        if missing:
+            raise RuntimeError(f"Drive account {name} is missing OAuth configuration")
+        accounts.append(account)
+    if accounts[0]["name"] != PRIMARY_DRIVE_ACCOUNT:
+        raise RuntimeError("The first DRIVE_ACCOUNTS entry must be drive1")
+    return accounts
+
+
+def refresh_token(account=None):
+    account = account or drive_accounts()[0]
     required = ("DRIVE_CLIENT_ID", "DRIVE_CLIENT_SECRET", "DRIVE_REFRESH_TOKEN")
-    missing = [key for key in required if not os.environ.get(key)]
+    credentials = {
+        "DRIVE_CLIENT_ID": account.get("client_id"),
+        "DRIVE_CLIENT_SECRET": account.get("client_secret"),
+        "DRIVE_REFRESH_TOKEN": account.get("refresh_token"),
+    }
+    missing = [key for key, value in credentials.items() if not value]
     if missing:
-        raise RuntimeError("Google Drive OAuth secrets are missing: " + ", ".join(missing))
+        if not account.get("name"):
+            raise RuntimeError("Google Drive OAuth secrets are missing: " + ", ".join(missing))
+        raise RuntimeError(
+            f"Google Drive OAuth configuration is incomplete for {account['name']}"
+        )
     payload = urllib.parse.urlencode({
-        "client_id": os.environ["DRIVE_CLIENT_ID"],
-        "client_secret": os.environ["DRIVE_CLIENT_SECRET"],
-        "refresh_token": os.environ["DRIVE_REFRESH_TOKEN"],
+        "client_id": credentials["DRIVE_CLIENT_ID"],
+        "client_secret": credentials["DRIVE_CLIENT_SECRET"],
+        "refresh_token": credentials["DRIVE_REFRESH_TOKEN"],
         "grant_type": "refresh_token",
     }).encode()
     status, _, raw = api_request(
@@ -178,6 +242,43 @@ def refresh_token():
     if not access_token:
         raise RuntimeError("Google OAuth response did not contain an access token")
     return access_token
+
+
+def drive_free_bytes(token):
+    status, _, raw = api_request(
+        f"{DRIVE_API}/about?fields=storageQuota",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    if status != 200:
+        raise APIError(status, raw.decode("utf-8", "replace")[:1000])
+    quota = json.loads(raw).get("storageQuota", {})
+    limit = quota.get("limit")
+    if limit is None:
+        return None
+    return max(0, int(limit) - int(quota.get("usage", 0)))
+
+
+def is_storage_quota_error(error):
+    if not isinstance(error, APIError) or error.status_code != 403:
+        return False
+    try:
+        data = json.loads(error.response_body)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    error_data = data.get("error", {})
+    if not isinstance(error_data, dict):
+        return False
+    errors = error_data.get("errors", [])
+    if not isinstance(errors, list):
+        return False
+    reasons = [
+        item.get("reason")
+        for item in errors
+        if isinstance(item, dict)
+    ]
+    return "storageQuotaExceeded" in reasons
 
 
 def drive_list_files(query, token):
@@ -331,7 +432,63 @@ def drive_upload(path, filename, username, stamp):
     total = path.stat().st_size
     if total <= 0:
         raise RuntimeError("Refusing to upload an empty recording part")
-    access_token = refresh_token()
+    accounts = drive_accounts()
+    is_multi_drive = len(accounts) > 1
+    try:
+        min_free_bytes = int(os.environ.get(
+            "DRIVE_MIN_FREE_BYTES",
+            str(DEFAULT_DRIVE_MIN_FREE_BYTES),
+        ))
+    except ValueError:
+        raise RuntimeError("DRIVE_MIN_FREE_BYTES must be a non-negative integer") from None
+    if min_free_bytes < 0:
+        raise RuntimeError("DRIVE_MIN_FREE_BYTES must be a non-negative integer")
+
+    skipped = []
+    for account in accounts:
+        name = account["name"]
+        try:
+            access_token = refresh_token(account)
+            if is_multi_drive:
+                free_bytes = drive_free_bytes(access_token)
+                if free_bytes is not None and free_bytes < total + min_free_bytes:
+                    skipped.append(f"{name}: insufficient free space")
+                    print(f"RESULT: Drive account {name} has insufficient free space; trying the next account")
+                    continue
+        except NetworkError:
+            raise
+        except APIError as exc:
+            if not is_multi_drive or exc.status_code not in {400, 401, 403}:
+                raise
+            skipped.append(f"{name}: authorization or quota lookup failed")
+            print(f"WARNING: Drive account {name} could not be checked; trying the next account")
+            continue
+        except RuntimeError as exc:
+            if not is_multi_drive:
+                raise
+            skipped.append(f"{name}: OAuth configuration unavailable")
+            print(f"WARNING: Drive account {name} is unavailable; trying the next account")
+            continue
+
+        try:
+            verified = _drive_upload_to(access_token, path, filename, username, stamp)
+        except APIError as exc:
+            if not is_multi_drive or not is_storage_quota_error(exc):
+                raise
+            skipped.append(f"{name}: Google reported storage quota exceeded")
+            print(f"RESULT: Drive account {name} reported storage quota exceeded; trying the next account")
+            continue
+        verified["drive_account"] = name
+        print(f"RESULT: uploaded to Drive account {name}")
+        return verified
+
+    raise RuntimeError(
+        "No Google Drive account could take this upload: " + "; ".join(skipped)
+    )
+
+
+def _drive_upload_to(access_token, path, filename, username, stamp):
+    total = path.stat().st_size
     folder_id = recording_folder_id(username, stamp, access_token)
     metadata = json.dumps({
         "name": filename,
@@ -467,6 +624,7 @@ def notify_dashboard(username, room_id, stamp, part, filename, duration_seconds,
         "drive_url": verified["webViewLink"],
         "file_size": int(verified["size"]),
         "duration_seconds": duration_seconds,
+        "drive_account": verified.get("drive_account", PRIMARY_DRIVE_ACCOUNT),
     }
     headers = {
         "Authorization": f"Bearer {token}",

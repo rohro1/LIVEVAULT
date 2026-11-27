@@ -54,6 +54,7 @@ button.danger { background: #482735; color: #ffd9df; }
 .recording-elapsed { font-variant-numeric: tabular-nums; }
 .checked-at { color: #8793af; font-size: .76rem; }
 .row-actions { justify-content: flex-end; }
+.account-bulk-actions { flex-wrap: wrap; }
 .live-indicator { display: inline-flex; align-items: center; gap: 7px; color: #9af0c1; font-size: .72rem; font-weight: 800; letter-spacing: .08em; }
 .live-indicator span { width: 8px; height: 8px; border-radius: 50%; background: #57d98a; box-shadow: 0 0 12px #57d98a; }
 .activity-list { list-style: none; padding: 0; margin: 20px 0 0; max-height: 300px; overflow-y: auto; }
@@ -83,7 +84,7 @@ button.danger { background: #482735; color: #ffd9df; }
 .diagnostic-log a { color: inherit; }
 .table-wrap { overflow-x: auto; margin-top: 20px; }
 .recordings-table-content { width: max-content; min-width: 100%; }
-table { width: 100%; min-width: 1050px; border-collapse: collapse; text-align: left; white-space: nowrap; }
+table { width: 100%; min-width: 1150px; border-collapse: collapse; text-align: left; white-space: nowrap; }
 th, td { padding: 12px 10px; border-top: 1px solid #26314c; }
 th { color: #9da8c2; font-size: .8rem; font-weight: 600; }
 .recording-toolbar { grid-template-columns: minmax(180px, 1fr) minmax(200px, auto) auto auto; align-items: end; gap: 12px; margin-top: 20px; }
@@ -118,29 +119,49 @@ a { color: #a9b9ff; }
   .row-actions { flex-wrap: wrap; }
 }
 
-#storage-bar-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
+.drive-storage-accounts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin-top: 20px;
 }
-#storage-bar-track {
+.drive-storage-card {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #26314c;
+  border-radius: 12px;
+  background: #0e1527;
+}
+.drive-storage-card h3 {
+  margin: 0 0 12px;
+  font-size: .95rem;
+}
+.drive-storage-card p {
+  margin: 10px 0 0;
+  color: #c3cbe0;
+  font-size: .82rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.drive-storage-card .drive-storage-error { color: #ff9aab; }
+.drive-storage-total {
+  grid-column: 1 / -1;
+  color: #9da8c2;
+  font-size: .85rem;
+  margin: 0;
+}
+.drive-storage-track {
   width: 100%;
   height: 10px;
   background: rgba(127, 127, 127, 0.25);
   border-radius: 999px;
   overflow: hidden;
 }
-#storage-bar-fill {
+.drive-storage-fill {
   height: 100%;
-  width: 0%;
   background: #4f7dff;
   border-radius: 999px;
   transition: width 0.4s ease;
 }
-#storage-bar-fill.warn { background: #e0a400; }
-#storage-bar-fill.danger { background: #e04343; }
-#storage-bar-label {
-  font-size: 0.9rem;
-  opacity: 0.85;
-  margin: 0;
-}
+.drive-storage-fill.warn { background: #e0a400; }
+.drive-storage-fill.danger { background: #e04343; }

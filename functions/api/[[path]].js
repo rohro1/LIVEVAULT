@@ -103,6 +103,13 @@ function trackedUsername(value) {
   return username;
 }
 
+function driveAccountName(value = "drive1") {
+  if (typeof value !== "string" || !/^[a-z0-9_-]{1,32}$/.test(value)) {
+    throw new HttpError(400, "Drive account is invalid");
+  }
+  return value;
+}
+
 function validDate(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00.000Z`);
@@ -148,6 +155,11 @@ function recordingFilters(searchParams) {
   if (account) {
     clauses.push("username = ?");
     bindings.push(trackedUsername(account));
+  }
+  const driveAccount = searchParams.get("drive_account") || "";
+  if (driveAccount) {
+    clauses.push("drive_account = ?");
+    bindings.push(driveAccountName(driveAccount));
   }
 
   const startedFrom = searchParams.get("started_from") || "";
@@ -637,11 +649,12 @@ async function internalRecording(request, env) {
   if (driveUrl.protocol !== "https:" || driveUrl.hostname !== "drive.google.com") {
     throw new HttpError(400, "Drive link is invalid");
   }
+  const driveAccount = driveAccountName(body.drive_account);
   await env.DB.prepare(
     `INSERT OR IGNORE INTO recordings
      (drive_id, username, room_id, started_at, part_number, filename, drive_url, file_size,
-      duration_seconds)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      duration_seconds, drive_account)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(
     body.drive_id,
     username,
@@ -652,6 +665,7 @@ async function internalRecording(request, env) {
     driveUrl.toString(),
     body.file_size,
     body.duration_seconds,
+    driveAccount,
   ).run();
   await addActivity(env, username, `Uploaded ${body.filename}`);
   return json({ ok: true }, 201);
@@ -765,37 +779,41 @@ async function handle(request, env) {
   }
   if (path === "/api/internal/recordings/organize" && request.method === "GET") {
     await internalAuthorized(request, env);
-    const after = new URL(request.url).searchParams.get("after");
-    const rows = after
-      ? await env.DB.prepare(
-        `SELECT drive_id, username, started_at, filename
-         FROM recordings
-         WHERE drive_id > ?
-         ORDER BY drive_id ASC LIMIT 200`,
-      ).bind(after).all()
-      : await env.DB.prepare(
-        `SELECT drive_id, username, started_at, filename
-         FROM recordings
-         ORDER BY drive_id ASC LIMIT 200`,
-      ).all();
+    const searchParams = new URL(request.url).searchParams;
+    const after = searchParams.get("after");
+    const driveAccount = driveAccountName(searchParams.get("drive_account") || "drive1");
+    const clauses = ["drive_account = ?"];
+    const bindings = [driveAccount];
+    if (after) {
+      clauses.push("drive_id > ?");
+      bindings.push(after);
+    }
+    const rows = await env.DB.prepare(
+      `SELECT drive_id, username, started_at, filename
+       FROM recordings WHERE ${clauses.join(" AND ")}
+       ORDER BY drive_id ASC LIMIT 200`,
+    ).bind(...bindings).all();
     return json({ recordings: rows.results || [] });
   }
   if (path === "/api/internal/recordings/missing-duration" && request.method === "GET") {
     await internalAuthorized(request, env);
-    const after = new URL(request.url).searchParams.get("after");
-    const rows = after
-      ? await env.DB.prepare(
-        `SELECT drive_id, username, filename
-         FROM recordings
-         WHERE (duration_seconds IS NULL OR duration_seconds <= 0) AND drive_id > ?
-         ORDER BY drive_id ASC LIMIT 200`,
-      ).bind(after).all()
-      : await env.DB.prepare(
-        `SELECT drive_id, username, filename
-         FROM recordings
-         WHERE duration_seconds IS NULL OR duration_seconds <= 0
-         ORDER BY drive_id ASC LIMIT 200`,
-      ).all();
+    const searchParams = new URL(request.url).searchParams;
+    const after = searchParams.get("after");
+    const driveAccount = driveAccountName(searchParams.get("drive_account") || "drive1");
+    const clauses = [
+      "(duration_seconds IS NULL OR duration_seconds <= 0)",
+      "drive_account = ?",
+    ];
+    const bindings = [driveAccount];
+    if (after) {
+      clauses.push("drive_id > ?");
+      bindings.push(after);
+    }
+    const rows = await env.DB.prepare(
+      `SELECT drive_id, username, filename
+       FROM recordings WHERE ${clauses.join(" AND ")}
+       ORDER BY drive_id ASC LIMIT 200`,
+    ).bind(...bindings).all();
     return json({ recordings: rows.results || [] });
   }
   if (path.startsWith("/api/internal/recordings/") && request.method === "PATCH") {
@@ -816,7 +834,7 @@ async function handle(request, env) {
     await internalAuthorized(request, env);
     const driveId = decodeURIComponent(path.slice("/api/internal/recordings/".length));
     const recording = await env.DB.prepare(
-      "SELECT drive_id, filename FROM recordings WHERE drive_id = ?",
+      "SELECT drive_id, filename, drive_account FROM recordings WHERE drive_id = ?",
     ).bind(driveId).first();
     if (!recording) throw new HttpError(404, "Recording was not found");
     return json(recording);
@@ -838,24 +856,59 @@ async function handle(request, env) {
   if (path === "/api/internal/drive-storage" && request.method === "POST") {
     await internalAuthorized(request, env);
     const body = await readJson(request);
-    if (typeof body.usage_bytes !== "number" || body.usage_bytes < 0) {
-      throw new HttpError(400, "usage_bytes must be a non-negative number");
+    const account = driveAccountName(body.account);
+    const storageKey = `drive_storage:${account}`;
+    const checkedAt = new Date().toISOString();
+    let value;
+    if (body.error !== undefined) {
+      if (typeof body.error !== "string" || !body.error.trim() || body.error.length > 200) {
+        throw new HttpError(400, "Storage error must be 1-200 characters");
+      }
+      let previousRow = await env.DB.prepare(
+        "SELECT value FROM dashboard_settings WHERE key = ?",
+      ).bind(storageKey).first();
+      if (!previousRow && account === "drive1") {
+        previousRow = await env.DB.prepare(
+          "SELECT value FROM dashboard_settings WHERE key = 'drive_storage'",
+        ).first();
+      }
+      const previous = previousRow?.value ? JSON.parse(previousRow.value) : null;
+      value = JSON.stringify({
+        account,
+        status: "error",
+        error: body.error.replace(/[\r\n]/g, " ").slice(0, 200),
+        usage_bytes: previous?.usage_bytes ?? null,
+        limit_bytes: previous?.limit_bytes ?? null,
+        updated_at: previous?.updated_at ?? null,
+        checked_at: checkedAt,
+      });
+    } else {
+      if (typeof body.usage_bytes !== "number" ||
+          !Number.isFinite(body.usage_bytes) || body.usage_bytes < 0) {
+        throw new HttpError(400, "usage_bytes must be a non-negative number");
+      }
+      const limitBytes = body.limit_bytes === null || body.limit_bytes === undefined
+        ? null
+        : Number(body.limit_bytes);
+      if (limitBytes !== null || body.limit_bytes !== undefined) {
+        if (limitBytes !== null && (!Number.isFinite(limitBytes) || limitBytes < 0)) {
+          throw new HttpError(400, "limit_bytes must be null or a non-negative number");
+        }
+      }
+      value = JSON.stringify({
+        account,
+        status: "ok",
+        error: null,
+        usage_bytes: body.usage_bytes,
+        limit_bytes: limitBytes,
+        updated_at: checkedAt,
+        checked_at: checkedAt,
+      });
     }
-    const limitBytes = body.limit_bytes === null || body.limit_bytes === undefined
-      ? null
-      : Number(body.limit_bytes);
-    if (limitBytes !== null && (!Number.isFinite(limitBytes) || limitBytes < 0)) {
-      throw new HttpError(400, "limit_bytes must be null or a non-negative number");
-    }
-    const value = JSON.stringify({
-      usage_bytes: body.usage_bytes,
-      limit_bytes: limitBytes,
-      updated_at: new Date().toISOString(),
-    });
     await env.DB.prepare(
-      `INSERT INTO dashboard_settings (key, value) VALUES ('drive_storage', ?)
+      `INSERT INTO dashboard_settings (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-    ).bind(value).run();
+    ).bind(storageKey, value).run();
     return json({ ok: true });
   }
   if (path === "/api/logout" && request.method === "POST") {
@@ -928,6 +981,54 @@ async function handle(request, env) {
     }
     return json({ ok: true, check_queued: shouldCheckNow }, 201);
   }
+  if (path === "/api/accounts/bulk" && request.method === "POST") {
+    requireSameOrigin(request);
+    const body = await readJson(request);
+    if (typeof body.active !== "boolean") {
+      throw new HttpError(400, "Active must be true or false");
+    }
+    const active = body.active ? 1 : 0;
+    const rows = await env.DB.prepare(
+      "SELECT username FROM accounts WHERE active != ? ORDER BY username",
+    ).bind(active).all();
+    const changedAccounts = rows.results || [];
+    if (!changedAccounts.length) {
+      return json({ ok: true, changed: 0, check_queued: false });
+    }
+    await env.DB.prepare("UPDATE accounts SET active = ? WHERE active != ?")
+      .bind(active, active).run();
+    if (!body.active) {
+      await env.DB.prepare(
+        "UPDATE account_status SET recorder_status = 'idle', recording_started_at = NULL",
+      ).run();
+    }
+    for (const { username } of changedAccounts) {
+      await logAccountLifecycle(
+        env,
+        username,
+        body.active ? "resumed" : "paused",
+        body.active ? "All account monitoring resumed" : "All account monitoring paused",
+      );
+    }
+    await syncTracked(env);
+    if (!body.active) {
+      return json({ ok: true, changed: changedAccounts.length, check_queued: false });
+    }
+    try {
+      await queueManualMonitor(env);
+      return json({ ok: true, changed: changedAccounts.length, check_queued: true });
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 429) {
+        return json({
+          ok: true,
+          changed: changedAccounts.length,
+          check_queued: false,
+          check_message: error.message,
+        });
+      }
+      throw error;
+    }
+  }
   if (path === "/api/monitor" && request.method === "POST") {
     requireSameOrigin(request);
     const body = await readJson(request);
@@ -986,7 +1087,7 @@ async function handle(request, env) {
   }
   if (path === "/api/recordings" && request.method === "GET") {
     const filters = recordingFilters(new URL(request.url).searchParams);
-    const [totalResult, missingDurations, usernamesResult] = await Promise.all([
+    const [totalResult, missingDurations, usernamesResult, driveAccountsResult] = await Promise.all([
       env.DB.prepare(
         `SELECT COUNT(*) AS count FROM recordings ${filters.where}`,
       ).bind(...filters.bindings).first(),
@@ -996,6 +1097,9 @@ async function handle(request, env) {
       env.DB.prepare(
         "SELECT DISTINCT username FROM recordings ORDER BY username COLLATE NOCASE",
       ).all(),
+      env.DB.prepare(
+        "SELECT DISTINCT drive_account FROM recordings ORDER BY drive_account COLLATE NOCASE",
+      ).all(),
     ]);
     const total = Number(totalResult?.count || 0);
     const pageSize = 15;
@@ -1003,7 +1107,7 @@ async function handle(request, env) {
     const page = Math.min(filters.requestedPage, Math.max(1, pages));
     const rows = await env.DB.prepare(
       `SELECT drive_id, username, room_id, started_at, part_number, filename, drive_url, file_size,
-              duration_seconds, created_at
+              duration_seconds, created_at, drive_account
        FROM recordings ${filters.where}
        ORDER BY ${filters.sortExpression}
        LIMIT ? OFFSET ?`,
@@ -1015,6 +1119,7 @@ async function handle(request, env) {
       page_size: pageSize,
       pages,
       usernames: (usernamesResult.results || []).map((row) => row.username),
+      drive_accounts: (driveAccountsResult.results || []).map((row) => row.drive_account),
       missing_durations: Number(missingDurations?.count || 0),
     });
   }
@@ -1038,11 +1143,28 @@ async function handle(request, env) {
     await dispatchDriveMaintenance(env, "delete", driveId);
     return json({ ok: true, queued: true }, 202);
   }
+  if (path === "/api/drive-storage/refresh" && request.method === "POST") {
+    requireSameOrigin(request);
+    await dispatchDriveMaintenance(env, "storage-usage");
+    return json({ ok: true, queued: true }, 202);
+  }
   if (path === "/api/drive-storage" && request.method === "GET") {
-    const row = await env.DB.prepare(
-      "SELECT value FROM dashboard_settings WHERE key = 'drive_storage'",
-    ).first();
-    return json({ storage: row ? JSON.parse(row.value) : null });
+    const rows = await env.DB.prepare(
+      "SELECT key, value FROM dashboard_settings WHERE key = 'drive_storage' OR substr(key, 1, 14) = 'drive_storage:'",
+    ).all();
+    const byAccount = new Map();
+    for (const row of rows.results || []) {
+      const storage = JSON.parse(row.value);
+      storage.account ||= "drive1";
+      const previous = byAccount.get(storage.account);
+      if (!previous || String(storage.checked_at || storage.updated_at || "") >
+          String(previous.checked_at || previous.updated_at || "")) {
+        byAccount.set(storage.account, storage);
+      }
+    }
+    const accounts = [...byAccount.values()]
+      .sort((left, right) => left.account.localeCompare(right.account));
+    return json({ storage: accounts[0] || null, accounts });
   }
   if (path === "/api/activity" && request.method === "GET") {
     const rows = await env.DB.prepare(

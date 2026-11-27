@@ -15,6 +15,7 @@ from record import (
     capture_has_data,
     drive_upload,
     ffmpeg_error_summary,
+    is_storage_quota_error,
     recording_folder_id,
     refresh_tracked_user,
     resolve_stream,
@@ -227,6 +228,80 @@ class RecorderTests(unittest.TestCase):
             json.loads(request.call_args_list[0].kwargs["body"])["parents"],
             ["folder-id"],
         )
+
+    def test_multi_drive_upload_uses_next_account_after_storage_quota_error(self):
+        quota_error = APIError(
+            403,
+            '{"error":{"errors":[{"reason":"storageQuotaExceeded"}]}}',
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "part.mp4"
+            path.write_bytes(b"video")
+            accounts = [{"name": "drive1"}, {"name": "drive2"}]
+            with patch.dict("record.os.environ", {"DRIVE_MIN_FREE_BYTES": "0"}), patch(
+                "record.drive_accounts", return_value=accounts
+            ), patch(
+                "record.refresh_token", side_effect=["token-one", "token-two"]
+            ), patch(
+                "record.drive_free_bytes", return_value=None
+            ), patch(
+                "record._drive_upload_to",
+                side_effect=[quota_error, {"id": "verified-file"}],
+            ) as upload:
+                result = drive_upload(path, "part.mp4", "alice", "20261108_120000")
+
+        self.assertEqual(result["drive_account"], "drive2")
+        self.assertEqual(upload.call_count, 2)
+
+    def test_multi_drive_upload_skips_account_below_free_space_reserve(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "part.mp4"
+            path.write_bytes(b"video")
+            with patch.dict("record.os.environ", {"DRIVE_MIN_FREE_BYTES": "10"}), patch(
+                "record.drive_accounts",
+                return_value=[{"name": "drive1"}, {"name": "drive2"}],
+            ), patch(
+                "record.refresh_token", side_effect=["token-one", "token-two"]
+            ), patch(
+                "record.drive_free_bytes", side_effect=[14, 100]
+            ), patch(
+                "record._drive_upload_to", return_value={"id": "verified-file"}
+            ) as upload:
+                result = drive_upload(path, "part.mp4", "alice", "20261108_120000")
+
+        self.assertEqual(result["drive_account"], "drive2")
+        upload.assert_called_once_with(
+            "token-two", path, "part.mp4", "alice", "20261108_120000"
+        )
+
+    def test_multi_drive_upload_does_not_fallback_on_transient_api_error(self):
+        transient_error = APIError(503, '{"error":{"message":"unavailable"}}')
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "part.mp4"
+            path.write_bytes(b"video")
+            with patch.dict("record.os.environ", {"DRIVE_MIN_FREE_BYTES": "0"}), patch(
+                "record.drive_accounts",
+                return_value=[{"name": "drive1"}, {"name": "drive2"}],
+            ), patch(
+                "record.refresh_token", return_value="token"
+            ), patch(
+                "record.drive_free_bytes", return_value=None
+            ), patch(
+                "record._drive_upload_to", side_effect=transient_error
+            ) as upload, self.assertRaises(APIError):
+                drive_upload(path, "part.mp4", "alice", "20261108_120000")
+
+        self.assertEqual(upload.call_count, 1)
+
+    def test_only_storage_quota_error_is_classified_as_drive_full(self):
+        self.assertTrue(is_storage_quota_error(APIError(
+            403,
+            '{"error":{"errors":[{"reason":"storageQuotaExceeded"}]}}',
+        )))
+        self.assertFalse(is_storage_quota_error(APIError(
+            403,
+            '{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}',
+        )))
 
     def test_recording_folder_uses_livevault_username_and_new_york_date_names(self):
         with patch(

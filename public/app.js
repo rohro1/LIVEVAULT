@@ -8,14 +8,18 @@ const logoutButton = document.querySelector("#logout");
 const diagnosticLog = document.querySelector("#diagnostic-log");
 const diagnosticConnection = document.querySelector("#diagnostic-connection");
 const checkAllButton = document.querySelector("#check-all");
+const pauseAllButton = document.querySelector("#pause-all");
+const resumeAllButton = document.querySelector("#resume-all");
 const backfillDurationsButton = document.querySelector("#backfill-durations");
 const organizeRecordingsButton = document.querySelector("#organize-recordings");
+const refreshStorageButton = document.querySelector("#refresh-storage");
 const recordingsRefreshButton = document.querySelector("#refresh");
 const recordingFilters = [...document.querySelectorAll("[data-recording-filter]")];
 const recordingCount = document.querySelector("#recording-count");
 const recordingsPageLabel = document.querySelector("#recordings-page");
 const recordingsPagination = document.querySelector("#recordings-pagination");
 const recordingFilterAccount = document.querySelector("#recording-filter-account");
+const recordingFilterDriveAccount = document.querySelector("#recording-filter-drive-account");
 let cachedDiagnostics = null;
 let diagnosticsFetchedAt = 0;
 let recordingsRequestId = 0;
@@ -290,16 +294,24 @@ function renderRecordings(data) {
     total: data.total,
   };
   const selectedAccount = recordingFilterAccount.value;
+  const selectedDriveAccount = recordingFilterDriveAccount.value;
   recordingFilterAccount.replaceChildren(new Option("All accounts", ""));
   for (const username of data.usernames) {
     recordingFilterAccount.add(new Option(username, username));
   }
   recordingFilterAccount.value = data.usernames.includes(selectedAccount) ? selectedAccount : "";
+  recordingFilterDriveAccount.replaceChildren(new Option("All Drives", ""));
+  for (const account of data.drive_accounts || []) {
+    recordingFilterDriveAccount.add(new Option(account, account));
+  }
+  recordingFilterDriveAccount.value = (data.drive_accounts || []).includes(selectedDriveAccount)
+    ? selectedDriveAccount
+    : "";
 
   if (!data.recordings.length) {
     const row = document.createElement("tr");
     const cell = document.createElement("td");
-    cell.colSpan = 8;
+    cell.colSpan = 9;
     cell.className = "empty-state";
     cell.textContent = data.total
       ? "No recordings match these filters."
@@ -343,6 +355,9 @@ function renderRecordings(data) {
       durationCell.title = "Use Fetch missing durations to recover it from Google Drive.";
     }
     row.append(durationCell);
+    const driveAccountCell = document.createElement("td");
+    driveAccountCell.textContent = recording.drive_account || "drive1";
+    row.append(driveAccountCell);
     const actionsCell = document.createElement("td");
     const remove = document.createElement("button");
     remove.className = "danger";
@@ -599,6 +614,85 @@ async function refreshRecordingPage() {
   }
 }
 
+function formatGB(bytes) {
+  return (bytes / (1024 ** 3)).toFixed(2);
+}
+
+function renderStorage(storageResponse) {
+  const container = document.querySelector("#drive-storage-accounts");
+  if (!container) return;
+  const accounts = storageResponse.accounts?.length
+    ? storageResponse.accounts
+    : storageResponse.storage ? [storageResponse.storage] : [];
+  container.replaceChildren();
+  if (!accounts.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty-state";
+    empty.textContent = "Storage usage has not been reported yet.";
+    container.append(empty);
+    return;
+  }
+
+  let limitedUsed = 0;
+  let limitedFree = 0;
+  let limitedCount = 0;
+  for (const account of accounts) {
+    const card = document.createElement("article");
+    card.className = "drive-storage-card";
+    const heading = document.createElement("h3");
+    heading.textContent = account.account || "drive1";
+    card.append(heading);
+    if (account.status === "error") {
+      const error = document.createElement("p");
+      error.className = "drive-storage-error";
+      error.textContent = `Unable to refresh: ${account.error}`;
+      card.append(error);
+    }
+
+    if (Number.isFinite(account.usage_bytes)) {
+      const label = document.createElement("p");
+      const updated = account.updated_at
+        ? new Date(account.updated_at).toLocaleString([], {
+          hour: "numeric", minute: "2-digit", month: "short", day: "numeric",
+        })
+        : "unknown";
+      if (Number.isFinite(account.limit_bytes) && account.limit_bytes > 0) {
+        const used = account.usage_bytes;
+        const limit = account.limit_bytes;
+        const pct = Math.min(100, (used / limit) * 100);
+        const track = document.createElement("div");
+        track.className = "drive-storage-track";
+        const fill = document.createElement("div");
+        fill.className = "drive-storage-fill";
+        fill.style.width = `${pct.toFixed(1)}%`;
+        fill.classList.toggle("warn", pct >= 80 && pct < 95);
+        fill.classList.toggle("danger", pct >= 95);
+        track.append(fill);
+        card.append(track);
+        label.textContent = `${formatGB(used)} GB of ${formatGB(limit)} GB used (${pct.toFixed(1)}%) — updated ${updated}`;
+        limitedUsed += used;
+        limitedFree += Math.max(0, limit - used);
+        limitedCount += 1;
+      } else {
+        label.textContent = `${formatGB(account.usage_bytes)} GB used (no storage limit reported) — updated ${updated}`;
+      }
+      card.append(label);
+    } else if (account.status !== "error") {
+      const unavailable = document.createElement("p");
+      unavailable.textContent = "Storage usage has not been reported yet.";
+      card.append(unavailable);
+    }
+    container.append(card);
+  }
+
+  if (limitedCount > 1) {
+    const combined = document.createElement("p");
+    combined.className = "drive-storage-total";
+    combined.textContent = `Combined quota-based storage: ${formatGB(limitedUsed)} GB used; ${formatGB(limitedFree)} GB free across ${limitedCount} limited account(s). Accounts with unlimited storage are excluded.`;
+    container.prepend(combined);
+  }
+}
+
 async function loadDashboard(quiet = false) {
   const shouldRefreshDiagnostics = !cachedDiagnostics ||
     Date.now() - diagnosticsFetchedAt >= DIAGNOSTICS_REFRESH_MS;
@@ -616,7 +710,7 @@ async function loadDashboard(quiet = false) {
   cachedDiagnostics = diagnostics;
   if (shouldRefreshDiagnostics) diagnosticsFetchedAt = Date.now();
   renderDiagnostics(cachedDiagnostics.diagnostics, activity.events);
-  renderStorage(storage.storage);
+  renderStorage(storage);
   showDashboard();
   if (!quiet) showNotice("");
 }
@@ -743,6 +837,36 @@ checkAllButton.addEventListener("click", async () => {
   }
 });
 
+async function setAllAccountsActive(active, button) {
+  pauseAllButton.disabled = true;
+  resumeAllButton.disabled = true;
+  button.disabled = true;
+  try {
+    const result = await api("/api/accounts/bulk", {
+      method: "POST",
+      body: JSON.stringify({ active }),
+    });
+    await loadDashboard(true);
+    if (!active) {
+      showNotice(`Monitoring paused for ${result.changed} account(s).`);
+    } else if (!result.changed) {
+      showNotice("All accounts are already active.");
+    } else if (result.check_queued) {
+      showNotice(`Monitoring resumed for ${result.changed} account(s); an immediate status check is queued.`);
+    } else {
+      showNotice(`Monitoring resumed for ${result.changed} account(s). ${result.check_message || "Status checks will run on the next scheduled monitor."}`);
+    }
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    pauseAllButton.disabled = false;
+    resumeAllButton.disabled = false;
+  }
+}
+
+pauseAllButton.addEventListener("click", () => setAllAccountsActive(false, pauseAllButton));
+resumeAllButton.addEventListener("click", () => setAllAccountsActive(true, resumeAllButton));
+
 recordingsRefreshButton.addEventListener("click", async () => {
   try {
     await loadDashboard();
@@ -762,6 +886,27 @@ backfillDurationsButton.addEventListener("click", async () => {
     showNotice(error.message, true);
   } finally {
     backfillDurationsButton.disabled = false;
+  }
+});
+
+refreshStorageButton.addEventListener("click", async () => {
+  refreshStorageButton.disabled = true;
+  refreshStorageButton.textContent = "Queueing...";
+
+  try {
+    await api("/api/drive-storage/refresh", {
+      method: "POST",
+      body: "{}",
+    });
+
+    showNotice(
+      "Storage refresh queued. Google Drive usage will update when the workflow completes.",
+    );
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    refreshStorageButton.disabled = false;
+    refreshStorageButton.textContent = "Refresh storage";
   }
 });
 

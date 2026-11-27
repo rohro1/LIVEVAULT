@@ -36,7 +36,11 @@
               <h2>Accounts</h2>
               <p>Only lives hosted by a tracked account are recorded. Live recording time updates each second while recording is verified.</p>
             </div>
-            <button id="check-all" class="secondary" type="button">Check all now</button>
+            <div class="row-actions account-bulk-actions">
+              <button id="check-all" class="secondary" type="button">Check all now</button>
+              <button id="pause-all" class="secondary" type="button">Pause all</button>
+              <button id="resume-all" class="secondary" type="button">Resume all</button>
+            </div>
           </div>
           <form id="add-form" class="add-form">
             <label class="sr-only" for="username">TikTok username</label>
@@ -66,14 +70,14 @@
           <div class="section-title">
             <div>
               <h2>Drive storage</h2>
-              <p>Google Drive space used by this account.</p>
+              <p>Storage and health for each configured Google Drive account.</p>
             </div>
+            <button id="refresh-storage" class="secondary" type="button">
+              Refresh storage
+            </button>
           </div>
-          <div id="storage-bar-wrap">
-            <div id="storage-bar-track">
-              <div id="storage-bar-fill"></div>
-            </div>
-            <p id="storage-bar-label">Loading storage usage...</p>
+          <div id="drive-storage-accounts" class="drive-storage-accounts">
+            <p class="empty-state">Loading storage usage...</p>
           </div>
         </section>
 
@@ -122,6 +126,7 @@
                   <th>Size</th>
                   <th>Drive file</th>
                   <th>Duration</th>
+                  <th>Drive account</th>
                   <th>Actions</th>
                 </tr>
                 <tr class="recording-filter-row">
@@ -170,6 +175,12 @@
                       <label for="recording-filter-duration-max">Max min</label>
                       <input id="recording-filter-duration-max" form="recording-filter-form" name="duration_max" data-recording-filter type="number" min="0" step="0.1">
                     </div>
+                  </th>
+                  <th>
+                    <label class="sr-only" for="recording-filter-drive-account">Filter by Drive account</label>
+                    <select id="recording-filter-drive-account" form="recording-filter-form" name="drive_account" data-recording-filter>
+                      <option value="">All Drives</option>
+                    </select>
                   </th>
                   <th aria-label="No filter"></th>
                 </tr>
