@@ -891,9 +891,11 @@ function liveStreamOptions(room) {
   return options;
 }
 
-async function liveStreamUrl(username, requestedQuality = 'auto') {
-  const statusUrl = "https://www.tiktok.com/api-live/user/room/?aid=1988&uniqueId=" +
+async function liveStreamUrl(username, requestedQuality = "auto") {
+  const statusUrl =
+    "https://www.tiktok.com/api-live/user/room/?aid=1988&uniqueId=" +
     encodeURIComponent(username) + "&sourceType=54";
+
   let response;
   try {
     response = await fetch(statusUrl, {
@@ -906,6 +908,7 @@ async function liveStreamUrl(username, requestedQuality = 'auto') {
   } catch {
     throw new HttpError(502, "Could not reach TikTok from the server");
   }
+
   if (!response.ok) {
     throw new HttpError(
       502,
@@ -914,52 +917,87 @@ async function liveStreamUrl(username, requestedQuality = 'auto') {
         : `TikTok status request failed (HTTP ${response.status})`,
     );
   }
+
   let payload;
   try {
     payload = await response.json();
   } catch {
     throw new HttpError(502, "TikTok returned an unreadable response");
   }
+
   const data = payload && payload.data;
   const user = data && data.user;
-  if (!user || user.status === 4) throw new HttpError(404, "This account is not live right now");
+  if (!user || user.status === 4) {
+    throw new HttpError(404, "This account is not live right now");
+  }
+
   const allowed = ["auto", "360p", "480p", "720p", "1080p"];
   if (!allowed.includes(requestedQuality)) {
     throw new HttpError(400, "Unsupported video quality");
   }
 
-  const choices = liveStreamOptions(data.liveRoom)
-    .filter((option) => option.codec === "h264" && option.fmt === "flv");
+  // mpegts.js requires an FLV stream. Keep H.264 FLV renditions
+  // rather than passing unsupported HEVC or HLS streams to the player.
+  const choices = liveStreamOptions(data.liveRoom).filter(
+    option =>
+      option.codec === "h264" &&
+      option.fmt === "flv" &&
+      typeof option.url === "string" &&
+      option.url.length > 0
+  );
 
   if (!choices.length) {
-    throw new HttpError(404, "TikTok is not offering a browser-playable stream right now");
+    throw new HttpError(
+      404,
+      "TikTok is not offering an H.264 FLV video stream right now"
+    );
   }
 
-  // TikTok rendition names are not guaranteed to represent exact resolutions.
-  // These tiers are approximate quality groups, not resolution guarantees.
-  const tier = (quality) => {
-    if (["ld", "md"].includes(quality)) return 1;
-    if (quality === "sd") return 2;
-    if (["hd", "hd_60"].includes(quality)) return 3;
-    if (["uhd", "uhd_60", "origin"].includes(quality)) return 4;
-    return 0;
+  const tiers = {
+    ld: 1,
+    md: 1,
+    sd: 2,
+    hd: 3,
+    hd_60: 3,
+    uhd: 4,
+    uhd_60: 4,
+    origin: 4,
   };
 
-  const target = {
+  const tier = quality => tiers[quality.toLowerCase()] ?? 0;
+
+  const targets = {
+    auto: 4,
     "360p": 1,
     "480p": 2,
     "720p": 3,
     "1080p": 4,
-    "auto": 4,
-  }[requestedQuality];
+  };
 
-  // Select the highest rendition at or below the requested tier.
-  // If TikTok offers no rendition in that range, use its lowest available.
-  let eligible = choices.filter((option) => tier(option.quality) <= target);
-  if (!eligible.length) eligible = choices;
+  const target = targets[requestedQuality];
 
-  eligible.sort((a, b) => tier(b.quality) - tier(a.quality));
-  const selected = eligible[0];
+  // Deduplicate quality names and prefer the highest available
+  // rendition at or below the requested tier.
+  const unique = new Map();
+  for (const option of choices) {
+    const key = option.quality.toLowerCase();
+    const existing = unique.get(key);
+    if (!existing) unique.set(key, option);
+  }
+
+  const available = [...unique.values()].sort(
+    (a, b) => tier(b.quality) - tier(a.quality)
+  );
+
+  const eligible = available.filter(
+    option => tier(option.quality) <= target && tier(option.quality) > 0
+  );
+
+  // If no rendition exists below the requested tier, use the
+  // closest available higher rendition instead.
+  const selected = eligible.length
+    ? eligible[0]
+    : available.find(option => tier(option.quality) > 0) || available[0];
 
   let url;
   try {
@@ -972,7 +1010,13 @@ async function liveStreamUrl(username, requestedQuality = 'auto') {
     throw new HttpError(502, "TikTok returned an invalid stream address");
   }
 
-  return { url: url.toString(), quality: selected.quality };
+  return {
+    url: url.toString(),
+    quality: selected.quality,
+    codec: selected.codec,
+    format: selected.fmt,
+    availableQualities: available.map(option => option.quality),
+  };
 }
 
 async function relayLive(request, env, rawUsername) {
