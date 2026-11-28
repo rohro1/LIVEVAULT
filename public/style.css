@@ -352,3 +352,19 @@ button.link-button {
 .storage-card-error { color: #ff9aab; margin: 0 0 10px; font-size: .88rem; }
 .storage-total { margin: 0 0 14px; color: #c3cbe0; font-size: .9rem; }
 @media (prefers-reduced-motion: reduce) { .storage-card[data-level="danger"] { animation: none; } }
+
+/* LIVEVAULT online glow */
+.account-list li:has(.status-pill.online) {
+  padding-inline: 14px;
+  margin-inline: -14px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(87, 217, 138, .10), transparent 70%);
+  box-shadow: inset 3px 0 0 #57d98a, 0 0 22px rgba(87, 217, 138, .22);
+  transition: box-shadow .4s ease, background .4s ease;
+}
+.status-pill.online {
+  box-shadow: 0 0 12px rgba(87, 217, 138, .55);
+}
+.account-list li:has(.status-pill.online) > div:first-child > a {
+  text-shadow: 0 0 10px rgba(87, 217, 138, .6);
+}
