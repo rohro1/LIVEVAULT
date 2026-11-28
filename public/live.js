@@ -17,17 +17,15 @@
   // Build the quality selector inside the existing live dialog.
   const qualitySelect = document.createElement("select");
   qualitySelect.id = "live-quality";
+  qualitySelect.value = "720p";
   qualitySelect.setAttribute("aria-label", "Live video quality");
   qualitySelect.style.cssText =
     "display:block;margin:10px 0;padding:8px 12px;border-radius:6px;" +
     "background:#222;color:#fff;border:1px solid #666;";
 
   for (const [value, label] of [
-    ["auto", "Auto"],
-    ["360p", "360p"],
-    ["480p", "480p"],
-    ["720p", "720p"],
-    ["1080p", "1080p"],
+    ["720p", "720p (recommended)"],
+    ["1080p", "1080p (higher quality)"],
   ]) {
     const option = document.createElement("option");
     option.value = value;
