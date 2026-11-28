@@ -57,6 +57,3 @@ CREATE TABLE IF NOT EXISTS activity_logs (
 
 CREATE INDEX IF NOT EXISTS activity_logs_created_at_idx
   ON activity_logs(created_at DESC);
-CREATE INDEX IF NOT EXISTS recordings_username_idx ON recordings(username);
-CREATE INDEX IF NOT EXISTS recordings_missing_duration_idx
-  ON recordings(drive_id) WHERE duration_seconds IS NULL OR duration_seconds <= 0;

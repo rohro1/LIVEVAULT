@@ -10,20 +10,6 @@ import urllib.request
 from tiktok import inspect_live_status, request_headers, status_url, stream_candidates
 
 RANK = {"origin": 0, "uhd_60": 1, "uhd": 1, "hd_60": 2, "hd": 2, "sd": 3, "ld": 4, "md": 5}
-
-QUALITY_ORDER = {
-    "1080p": ["origin", "uhd_60", "uhd", "hd_60", "hd", "sd", "ld", "md"],
-    "720p": ["hd", "hd_60", "origin", "uhd", "uhd_60", "sd", "ld", "md"],
-    "480p": ["sd", "ld", "md", "hd", "hd_60", "origin"],
-    "360p": ["ld", "md", "sd", "hd", "hd_60", "origin"],
-}
-
-def choose(pool, target):
-    for quality in QUALITY_ORDER.get(target, []):
-        matches = [c for c in pool if c["quality"] == quality]
-        if matches:
-            return sorted(matches, key=lambda c: c["fmt"] != "flv")[0]
-    return sorted(pool, key=lambda c: (RANK.get(c["quality"], 9), c["fmt"] != "flv"))[0]
 STREAM_ATTEMPTS = 6
 STREAM_RETRY_SECONDS = 10
 
@@ -160,7 +146,7 @@ def main():
             f"{STREAM_ATTEMPTS} checks"
         )
         sys.exit(3)
-    best = choose(pool, os.environ.get("RECORD_QUALITY", "auto"))
+    best = sorted(pool, key=lambda c: (RANK.get(c["quality"], 9), c["fmt"] != "flv"))[0]
     print(f"RESULT: chosen {best['codec']}/{best['quality']}/{best['fmt']}")
     with open(outfile, "w") as f:
         f.write(best["url"])

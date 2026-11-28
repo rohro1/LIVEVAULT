@@ -835,7 +835,6 @@ async function loadDashboard(quiet = false) {
   renderDiagnostics(cachedDiagnostics.diagnostics, activity.events);
   renderStorage(storage);
   showDashboard();
-  loadQuality();
   if (!quiet) showNotice("");
 }
 
@@ -1077,26 +1076,15 @@ logoutButton.addEventListener("click", async () => {
   }
 });
 
-const qualitySelect = document.querySelector("#quality");
-async function loadQuality() {
-  try { qualitySelect.value = (await api("/api/quality")).quality; } catch {}
-}
-qualitySelect.addEventListener("change", async () => {
-  try {
-    await api("/api/quality", { method: "POST", body: JSON.stringify({ quality: qualitySelect.value }) });
-    showNotice(`Quality set to ${qualitySelect.value}. It applies to the next recording.`);
-  } catch (error) { showNotice(error.message, true); await loadQuality(); }
-});
-
 loadDashboard().catch((error) => {
   if (error.message !== "Please log in") showNotice(error.message, true);
 });
 
 window.setInterval(() => {
-  if (!dashboard.classList.contains("hidden") && !document.hidden) {
+  if (!dashboard.classList.contains("hidden")) {
     loadDashboard(true).catch((error) => showNotice(error.message, true));
   }
-}, 120_000);
+}, 30_000);
 
 window.setInterval(updateRecordingElapsed, 1_000);
 

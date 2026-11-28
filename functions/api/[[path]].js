@@ -389,22 +389,24 @@ async function githubRequest(env, path, method = "GET", body, allowNotFound = fa
   return response;
 }
 
-const QUALITIES = new Set(["auto", "360p", "480p", "720p", "1080p"]);
-
-async function setActionsVariable(env, name, value) {
-  let response = await githubRequest(env, `/actions/variables/${name}`, "GET", undefined, true);
-  response = response.status === 404
-    ? await githubRequest(env, "/actions/variables", "POST", { name, value })
-    : await githubRequest(env, `/actions/variables/${name}`, "PATCH", { name, value });
-  if (!response.ok) throw new HttpError(502, `GitHub variable update failed (HTTP ${response.status})`);
-}
-
 async function syncTracked(env) {
   const rows = await env.DB.prepare(
     "SELECT username FROM accounts WHERE active = 1 ORDER BY username",
   ).all();
   const value = (rows.results || []).map((row) => row.username).join(",");
-  await setActionsVariable(env, "TRACKED", value);
+  let response = await githubRequest(env, "/actions/variables/TRACKED", "GET", undefined, true);
+  if (response.status === 404) {
+    response = await githubRequest(env, "/actions/variables", "POST", {
+      name: "TRACKED",
+      value,
+    });
+  } else {
+    response = await githubRequest(env, "/actions/variables/TRACKED", "PATCH", {
+      name: "TRACKED",
+      value,
+    });
+  }
+  if (!response.ok) throw new HttpError(502, `GitHub variable update failed (HTTP ${response.status})`);
 }
 
 async function dispatchMonitor(env, username = null) {
@@ -679,10 +681,13 @@ async function addActivity(env, username, message) {
   await env.DB.prepare(
     "INSERT INTO activity_logs (username, message) VALUES (?, ?)",
   ).bind(username || null, safeMessage).run();
-  if (Math.random() < 0.05) {
+  const cutoff = await env.DB.prepare(
+    "SELECT id FROM activity_logs ORDER BY id DESC LIMIT 1 OFFSET 500",
+  ).first();
+  if (cutoff) {
     await env.DB.prepare(
-      "DELETE FROM activity_logs WHERE id <= (SELECT MAX(id) FROM activity_logs) - 500",
-    ).run();
+      "DELETE FROM activity_logs WHERE id <= ?",
+    ).bind(cutoff.id).run();
   }
 }
 
@@ -889,11 +894,9 @@ function liveStreamOptions(room) {
   return options;
 }
 
-async function liveStreamUrl(username, requestedQuality = "auto") {
-  const statusUrl =
-    "https://www.tiktok.com/api-live/user/room/?aid=1988&uniqueId=" +
+async function liveStreamUrl(username) {
+  const statusUrl = "https://www.tiktok.com/api-live/user/room/?aid=1988&uniqueId=" +
     encodeURIComponent(username) + "&sourceType=54";
-
   let response;
   try {
     response = await fetch(statusUrl, {
@@ -906,7 +909,6 @@ async function liveStreamUrl(username, requestedQuality = "auto") {
   } catch {
     throw new HttpError(502, "Could not reach TikTok from the server");
   }
-
   if (!response.ok) {
     throw new HttpError(
       502,
@@ -915,106 +917,35 @@ async function liveStreamUrl(username, requestedQuality = "auto") {
         : `TikTok status request failed (HTTP ${response.status})`,
     );
   }
-
   let payload;
   try {
     payload = await response.json();
   } catch {
     throw new HttpError(502, "TikTok returned an unreadable response");
   }
-
   const data = payload && payload.data;
   const user = data && data.user;
-  if (!user || user.status === 4) {
-    throw new HttpError(404, "This account is not live right now");
-  }
-
-  const allowed = ["auto", "360p", "480p", "720p", "1080p"];
-  if (!allowed.includes(requestedQuality)) {
-    throw new HttpError(400, "Unsupported video quality");
-  }
-
-  // Accept both H.264 and HEVC FLV renditions.
-  // H.264 is preferred when the same quality exists in both codecs.
-  const choices = liveStreamOptions(data.liveRoom).filter(
-    option =>
-      ["h264", "hevc"].includes(option.codec) &&
-      option.fmt === "flv" &&
-      typeof option.url === "string" &&
-      option.url.length > 0
-  );
-
+  if (!user || user.status === 4) throw new HttpError(404, "This account is not live right now");
+  const choices = liveStreamOptions(data.liveRoom)
+    .filter((option) => option.codec === "h264" && option.fmt === "flv");
   if (!choices.length) {
-    throw new HttpError(
-      404,
-      "TikTok is not offering an H.264 FLV video stream right now"
-    );
+    throw new HttpError(404, "TikTok is not offering a browser-playable stream right now");
   }
-
-  const tiers = {
-    ld: 1,
-    md: 1,
-    sd: 2,
-    hd: 3,
-    hd_60: 3,
-    uhd: 4,
-    uhd_60: 4,
-    origin: 4,
+  const rank = (quality) => {
+    const index = LIVE_PREFERENCE.indexOf(quality);
+    return index === -1 ? 99 : index;
   };
-
-  const tier = quality => tiers[quality.toLowerCase()] ?? 0;
-
-  const targets = {
-    auto: 4,
-    "360p": 1,
-    "480p": 2,
-    "720p": 3,
-    "1080p": 4,
-  };
-
-  const target = targets[requestedQuality];
-
-  // Deduplicate quality names and prefer the highest available
-  // rendition at or below the requested tier.
-  const unique = new Map();
-  for (const option of choices) {
-    const key = option.quality.toLowerCase();
-    const existing = unique.get(key);
-    if (!existing) unique.set(key, option);
-  }
-
-  const available = [...unique.values()].sort(
-    (a, b) => tier(b.quality) - tier(a.quality)
-  );
-
-  const eligible = available.filter(
-    option => tier(option.quality) <= target && tier(option.quality) > 0
-  );
-
-  // If no rendition exists below the requested tier, use the
-  // closest available higher rendition instead.
-  const selected = eligible.length
-    ? eligible[0]
-    : available.find(option => tier(option.quality) > 0) || available[0];
-
+  choices.sort((a, b) => rank(a.quality) - rank(b.quality));
   let url;
   try {
-    url = new URL(selected.url);
+    url = new URL(choices[0].url);
   } catch {
     throw new HttpError(502, "TikTok returned an invalid stream address");
   }
-
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new HttpError(502, "TikTok returned an invalid stream address");
   }
-
-  return {
-    url: url.toString(),
-    quality: selected.quality,
-    codec: selected.codec,
-    format: selected.fmt,
-    availableQualities: available.map(option => option.quality),
-  };
+  return url.toString();
 }
 
 async function relayLive(request, env, rawUsername) {
@@ -1034,11 +965,10 @@ async function relayLive(request, env, rawUsername) {
   ).bind(username).first();
   if (!account) throw new HttpError(404, "Account is not tracked");
 
-  const requestedQuality = new URL(request.url).searchParams.get("quality") || "auto";
-  const selectedStream = await liveStreamUrl(username, requestedQuality);
+  const streamUrl = await liveStreamUrl(username);
   let upstream;
   try {
-    upstream = await fetch(selectedStream.url, {
+    upstream = await fetch(streamUrl, {
       headers: { "User-Agent": LIVE_UA, Referer: "https://www.tiktok.com/" },
       signal: request.signal,
     });
@@ -1055,7 +985,6 @@ async function relayLive(request, env, rawUsername) {
       "Content-Type": "video/x-flv",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
-      "X-Live-Quality": selectedStream.quality,
     },
   });
 }
@@ -1492,24 +1421,6 @@ async function handle(request, env) {
   const liveMatch = path.match(/^\/api\/live\/([^/]+)\/stream$/);
   if (liveMatch && request.method === "GET") {
     return relayLive(request, env, liveMatch[1]);
-  }
-  if (path === "/api/quality" && request.method === "GET") {
-    const row = await env.DB.prepare(
-      "SELECT value FROM dashboard_settings WHERE key = 'quality'",
-    ).first();
-    return json({ quality: row?.value || "auto" });
-  }
-  if (path === "/api/quality" && request.method === "POST") {
-    requireSameOrigin(request);
-    const body = await readJson(request);
-    if (!QUALITIES.has(body.quality)) throw new HttpError(400, "Quality is invalid");
-    await env.DB.prepare(
-      `INSERT INTO dashboard_settings (key, value) VALUES ('quality', ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-    ).bind(body.quality).run();
-    await setActionsVariable(env, "RECORD_QUALITY", body.quality);
-    await addActivity(env, null, `Recording quality set to ${body.quality}`);
-    return json({ ok: true });
   }
   if (path === "/api/drive-storage" && request.method === "GET") {
     const rows = await env.DB.prepare(
