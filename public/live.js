@@ -12,6 +12,30 @@
   let player = null;
   let sessionId = 0;
   let decorateTimer = null;
+  let currentUsername = null;
+
+  // Build the quality selector inside the existing live dialog.
+  const qualitySelect = document.createElement("select");
+  qualitySelect.id = "live-quality";
+  qualitySelect.setAttribute("aria-label", "Live video quality");
+  qualitySelect.style.cssText =
+    "display:block;margin:10px 0;padding:8px 12px;border-radius:6px;" +
+    "background:#222;color:#fff;border:1px solid #666;";
+
+  for (const [value, label] of [
+    ["auto", "Auto"],
+    ["360p", "360p"],
+    ["480p", "480p"],
+    ["720p", "720p"],
+    ["1080p", "1080p"],
+  ]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    qualitySelect.appendChild(option);
+  }
+
+  video.parentNode.insertBefore(qualitySelect, video);
 
   function setError(message) {
     errorLine.textContent = message;
@@ -52,7 +76,8 @@
     }
   }
 
-  function start(username) {
+  function start(username, quality = qualitySelect.value) {
+    currentUsername = username;
     const id = ++sessionId;
     destroyPlayer();
     setError("");
@@ -64,7 +89,8 @@
       setError("This browser cannot play live video here.");
       return;
     }
-    const url = `${location.origin}/api/live/${encodeURIComponent(username)}/stream`;
+    const url = `${location.origin}/api/live/${encodeURIComponent(username)}/stream?quality=${encodeURIComponent(quality)}`;
+    statusLine.textContent = `Connecting · ${qualitySelect.selectedOptions[0].textContent}…`;
     let failed = false;
     const fail = () => {
       if (failed || id !== sessionId) return;
@@ -126,14 +152,27 @@
     const button = event.target.closest("button[data-live-watch]");
     if (!button) return;
     if (!dialog.hasAttribute("open")) dialog.showModal();
-    start(button.dataset.username);
+    start(button.dataset.username, qualitySelect.value);
   });
 
-  video.addEventListener("playing", () => { statusLine.textContent = "Live"; });
+  qualitySelect.addEventListener("change", () => {
+    if (currentUsername && dialog.hasAttribute("open")) {
+      start(currentUsername, qualitySelect.value);
+    }
+  });
+
+  video.addEventListener("playing", () => {
+    statusLine.textContent = `Live · ${qualitySelect.selectedOptions[0].textContent}`;
+  });
   video.addEventListener("contextmenu", (event) => event.preventDefault());
   closeButton.addEventListener("click", () => dialog.close());
   dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
-  dialog.addEventListener("close", () => { sessionId += 1; destroyPlayer(); statusLine.textContent = ""; });
+  dialog.addEventListener("close", () => {
+    sessionId += 1;
+    currentUsername = null;
+    destroyPlayer();
+    statusLine.textContent = "";
+  });
   window.addEventListener("pagehide", destroyPlayer);
 
   new MutationObserver(schedule).observe(list, { childList: true, subtree: true });
