@@ -471,9 +471,23 @@ def drive_upload(path, filename, username, stamp):
             access_token = refresh_token(account)
             if is_multi_drive:
                 free_bytes = drive_free_bytes(access_token)
-                if free_bytes is not None and free_bytes < total + min_free_bytes:
+
+                # Fail closed: never attempt an upload when available
+                # storage cannot be confirmed.
+                if free_bytes is None:
+                    skipped.append(f"{name}: available storage could not be verified")
+                    print(
+                        f"WARNING: Drive account {name} storage is unknown; "
+                        "skipping account to protect the recording"
+                    )
+                    continue
+
+                if free_bytes < total + min_free_bytes:
                     skipped.append(f"{name}: insufficient free space")
-                    print(f"RESULT: Drive account {name} has insufficient free space; trying the next account")
+                    print(
+                        f"RESULT: Drive account {name} has insufficient free space; "
+                        "trying the next account"
+                    )
                     continue
         except NetworkError:
             raise
