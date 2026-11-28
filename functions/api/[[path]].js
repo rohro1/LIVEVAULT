@@ -389,24 +389,22 @@ async function githubRequest(env, path, method = "GET", body, allowNotFound = fa
   return response;
 }
 
+const QUALITIES = new Set(["auto", "360p", "480p", "720p", "1080p"]);
+
+async function setActionsVariable(env, name, value) {
+  let response = await githubRequest(env, `/actions/variables/${name}`, "GET", undefined, true);
+  response = response.status === 404
+    ? await githubRequest(env, "/actions/variables", "POST", { name, value })
+    : await githubRequest(env, `/actions/variables/${name}`, "PATCH", { name, value });
+  if (!response.ok) throw new HttpError(502, `GitHub variable update failed (HTTP ${response.status})`);
+}
+
 async function syncTracked(env) {
   const rows = await env.DB.prepare(
     "SELECT username FROM accounts WHERE active = 1 ORDER BY username",
   ).all();
   const value = (rows.results || []).map((row) => row.username).join(",");
-  let response = await githubRequest(env, "/actions/variables/TRACKED", "GET", undefined, true);
-  if (response.status === 404) {
-    response = await githubRequest(env, "/actions/variables", "POST", {
-      name: "TRACKED",
-      value,
-    });
-  } else {
-    response = await githubRequest(env, "/actions/variables/TRACKED", "PATCH", {
-      name: "TRACKED",
-      value,
-    });
-  }
-  if (!response.ok) throw new HttpError(502, `GitHub variable update failed (HTTP ${response.status})`);
+  await setActionsVariable(env, "TRACKED", value);
 }
 
 async function dispatchMonitor(env, username = null) {
@@ -681,13 +679,10 @@ async function addActivity(env, username, message) {
   await env.DB.prepare(
     "INSERT INTO activity_logs (username, message) VALUES (?, ?)",
   ).bind(username || null, safeMessage).run();
-  const cutoff = await env.DB.prepare(
-    "SELECT id FROM activity_logs ORDER BY id DESC LIMIT 1 OFFSET 500",
-  ).first();
-  if (cutoff) {
+  if (Math.random() < 0.05) {
     await env.DB.prepare(
-      "DELETE FROM activity_logs WHERE id <= ?",
-    ).bind(cutoff.id).run();
+      "DELETE FROM activity_logs WHERE id <= (SELECT MAX(id) FROM activity_logs) - 500",
+    ).run();
   }
 }
 
@@ -939,11 +934,11 @@ async function liveStreamUrl(username, requestedQuality = "auto") {
     throw new HttpError(400, "Unsupported video quality");
   }
 
-  // mpegts.js requires an FLV stream. Keep H.264 FLV renditions
-  // rather than passing unsupported HEVC or HLS streams to the player.
+  // Accept both H.264 and HEVC FLV renditions.
+  // H.264 is preferred when the same quality exists in both codecs.
   const choices = liveStreamOptions(data.liveRoom).filter(
     option =>
-      option.codec === "h264" &&
+      ["h264", "hevc"].includes(option.codec) &&
       option.fmt === "flv" &&
       typeof option.url === "string" &&
       option.url.length > 0
@@ -1497,6 +1492,24 @@ async function handle(request, env) {
   const liveMatch = path.match(/^\/api\/live\/([^/]+)\/stream$/);
   if (liveMatch && request.method === "GET") {
     return relayLive(request, env, liveMatch[1]);
+  }
+  if (path === "/api/quality" && request.method === "GET") {
+    const row = await env.DB.prepare(
+      "SELECT value FROM dashboard_settings WHERE key = 'quality'",
+    ).first();
+    return json({ quality: row?.value || "auto" });
+  }
+  if (path === "/api/quality" && request.method === "POST") {
+    requireSameOrigin(request);
+    const body = await readJson(request);
+    if (!QUALITIES.has(body.quality)) throw new HttpError(400, "Quality is invalid");
+    await env.DB.prepare(
+      `INSERT INTO dashboard_settings (key, value) VALUES ('quality', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    ).bind(body.quality).run();
+    await setActionsVariable(env, "RECORD_QUALITY", body.quality);
+    await addActivity(env, null, `Recording quality set to ${body.quality}`);
+    return json({ ok: true });
   }
   if (path === "/api/drive-storage" && request.method === "GET") {
     const rows = await env.DB.prepare(
