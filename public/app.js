@@ -623,81 +623,107 @@ function renderDiagnostics(data, events) {
 // LIVEVAULT storage panel
 const STORAGE_WARN_PERCENT = 70;
 const STORAGE_DANGER_PERCENT = 90;
+const STORAGE_RANK = { unknown: 0, ok: 1, warn: 2, danger: 3 };
+const STORAGE_TEXT = { unknown: "No data", ok: "Healthy", warn: "Filling up", danger: "Almost full" };
 
 function formatStorageBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return "—";
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
   let value = bytes;
   let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
   return `${value.toFixed(unit > 2 ? 2 : unit ? 1 : 0)} ${units[unit]}`;
 }
 
-function renderStorage(storage) {
-  const panel = document.querySelector("#storage-panel");
-  if (!panel) return;
-  const fill = document.querySelector("#storage-bar-fill");
-  const track = document.querySelector("#storage-bar-track");
-  const label = document.querySelector("#storage-bar-label");
-  const percentLabel = document.querySelector("#storage-percent");
-  const badge = document.querySelector("#storage-level-badge");
-  const driveName = document.querySelector("#storage-drive-name");
-  const driveDetail = document.querySelector("#storage-drive-detail");
-  const updated = document.querySelector("#storage-updated");
-  const setLevel = (level, text) => {
-    panel.dataset.level = level;
-    badge.textContent = text;
-  };
+function storageLevel(account) {
+  const usage = Number(account.usage_bytes);
+  if (account.usage_bytes === null || account.usage_bytes === undefined || !Number.isFinite(usage)) return "unknown";
+  const limit = Number(account.limit_bytes);
+  if (!(limit > 0)) return "ok";
+  const pct = (usage / limit) * 100;
+  return pct >= STORAGE_DANGER_PERCENT ? "danger" : pct >= STORAGE_WARN_PERCENT ? "warn" : "ok";
+}
 
-  if (!storage || !Number.isFinite(Number(storage.usage_bytes))) {
-    setLevel("unknown", "No data");
-    fill.style.width = "0%";
-    track.removeAttribute("aria-valuenow");
-    driveName.textContent = "Drive not reported yet";
-    driveDetail.textContent = "";
-    percentLabel.textContent = "";
-    updated.textContent = "";
-    label.textContent = "No storage report yet. Run the Manage Drive recordings workflow with the storage-usage action.";
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function renderStorage(response) {
+  const panel = document.querySelector("#storage-panel");
+  const container = document.querySelector("#drive-storage-accounts");
+  const badge = document.querySelector("#storage-level-badge");
+  if (!panel || !container) return;
+  const accounts = response && response.accounts && response.accounts.length
+    ? response.accounts
+    : response && response.storage ? [response.storage] : [];
+  container.replaceChildren();
+
+  if (!accounts.length) {
+    panel.dataset.level = "unknown";
+    badge.textContent = "No data";
+    container.append(el("p", "empty-state", "No storage report yet. Press Refresh storage."));
     return;
   }
 
-  const usage = Number(storage.usage_bytes);
-  const limit = storage.limit_bytes === null || storage.limit_bytes === undefined
-    ? null
-    : Number(storage.limit_bytes);
+  let worst = "unknown";
+  let limitedUsed = 0, limitedFree = 0, limitedCount = 0;
+  for (const account of accounts) {
+    const level = storageLevel(account);
+    if (STORAGE_RANK[level] > STORAGE_RANK[worst]) worst = level;
+    const usage = Number(account.usage_bytes);
+    const limit = Number(account.limit_bytes);
+    const hasLimit = limit > 0 && Number.isFinite(usage);
 
-  driveName.textContent = storage.account_email || storage.account_name || "Connected Google Drive";
-  driveDetail.textContent = storage.account_email && storage.account_name
-    ? `${storage.account_name} · uploads go to the LIVEVAULT folder`
-    : "Uploads go to the LIVEVAULT folder";
+    const card = el("article", "storage-card");
+    card.dataset.level = level;
+    const head = el("div", "storage-card-head");
+    head.append(el("span", "storage-drive-dot"));
+    const title = el("div", "storage-card-title");
+    title.append(el("strong", "", account.account || "drive1"));
+    if (account.account_email || account.account_name) {
+      title.append(el("small", "", account.account_email || account.account_name));
+    }
+    head.append(title);
+    head.append(el("span", "storage-badge", hasLimit || level === "unknown" ? STORAGE_TEXT[level] : "Unlimited"));
+    card.append(head);
 
-  if (limit && limit > 0) {
-    const percent = Math.min(100, (usage / limit) * 100);
-    const level = percent >= STORAGE_DANGER_PERCENT ? "danger"
-      : percent >= STORAGE_WARN_PERCENT ? "warn" : "ok";
-    setLevel(level, level === "danger" ? "Almost full" : level === "warn" ? "Filling up" : "Healthy");
-    fill.style.width = `${usage > 0 ? Math.max(percent, 1) : 0}%`;
-    track.setAttribute("aria-valuenow", percent.toFixed(1));
-    percentLabel.textContent = `${percent.toFixed(1)}% used`;
-    label.textContent = `${formatStorageBytes(usage)} of ${formatStorageBytes(limit)} used · ${formatStorageBytes(Math.max(0, limit - usage))} free`;
-  } else {
-    setLevel("ok", "Unlimited");
-    fill.style.width = "4%";
-    track.removeAttribute("aria-valuenow");
-    percentLabel.textContent = "";
-    label.textContent = `${formatStorageBytes(usage)} used · no storage limit reported`;
+    if (account.status === "error") {
+      card.append(el("p", "storage-card-error", `Unable to refresh: ${account.error || "unknown error"}`));
+    }
+    if (level !== "unknown") {
+      const track = el("div", "storage-track");
+      const fill = el("div", "storage-fill");
+      const pct = hasLimit ? Math.min(100, (usage / limit) * 100) : 4;
+      fill.style.width = `${usage > 0 ? Math.max(pct, 1) : 0}%`;
+      track.append(fill);
+      card.append(track);
+      const stats = el("div", "storage-stats");
+      stats.append(el("span", "", hasLimit
+        ? `${formatStorageBytes(usage)} of ${formatStorageBytes(limit)} used · ${formatStorageBytes(Math.max(0, limit - usage))} free`
+        : `${formatStorageBytes(usage)} used · no storage limit reported`));
+      if (hasLimit) stats.append(el("span", "storage-percent", `${pct.toFixed(1)}% used`));
+      card.append(stats);
+      if (hasLimit) { limitedUsed += usage; limitedFree += Math.max(0, limit - usage); limitedCount += 1; }
+    } else if (account.status !== "error") {
+      card.append(el("p", "storage-updated", "Storage usage has not been reported yet."));
+    }
+    const when = new Date(account.updated_at || account.checked_at || "");
+    if (Number.isFinite(when.getTime())) {
+      card.append(el("p", "storage-updated", `Updated ${when.toLocaleString([], {
+        month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+        timeZone: "America/New_York", timeZoneName: "short" })}`));
+    }
+    container.append(card);
   }
-
-  const updatedAt = storage.updated_at ? new Date(storage.updated_at) : null;
-  updated.textContent = updatedAt && Number.isFinite(updatedAt.getTime())
-    ? `Updated ${updatedAt.toLocaleString([], {
-      month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-      timeZone: "America/New_York", timeZoneName: "short",
-    })}`
-    : "";
+  if (limitedCount > 1) {
+    container.prepend(el("p", "storage-total",
+      `Combined: ${formatStorageBytes(limitedUsed)} used · ${formatStorageBytes(limitedFree)} free across ${limitedCount} limited Drives.`));
+  }
+  panel.dataset.level = worst;
+  badge.textContent = STORAGE_TEXT[worst];
 }
 
 async function fetchRecordingPage() {

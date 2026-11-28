@@ -316,3 +316,39 @@ button.link-button {
 @media (prefers-reduced-motion: reduce) {
   .storage-panel[data-level="danger"], .storage-drive-dot { animation: none; }
 }
+
+/* LIVEVAULT storage cards */
+.storage-panel #storage-bar-wrap, .storage-panel .storage-drive { display: none; }
+.storage-extra { display: flex; justify-content: flex-end; margin-top: 14px; }
+.storage-extra #drive-storage-accounts { flex: 1 1 100%; }
+.storage-extra { flex-direction: column-reverse; gap: 12px; align-items: stretch; }
+.storage-extra #refresh-storage { align-self: flex-end; }
+.storage-card {
+  --glow: 127, 140, 170;
+  margin: 0 0 14px;
+  padding: 16px;
+  border: 1px solid rgba(var(--glow), .5);
+  border-radius: 14px;
+  background: #0b1020;
+  box-shadow: 0 0 26px rgba(var(--glow), .22), inset 0 0 18px rgba(var(--glow), .06);
+}
+.storage-card[data-level="ok"] { --glow: 87, 217, 138; }
+.storage-card[data-level="warn"] { --glow: 255, 196, 77; }
+.storage-card[data-level="danger"] { --glow: 255, 92, 115; animation: storage-pulse 2.4s ease-in-out infinite; }
+.storage-card-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.storage-card-title { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 2px; }
+.storage-card-title strong { overflow-wrap: anywhere; }
+.storage-card-title small { color: #9da8c2; overflow-wrap: anywhere; }
+.storage-track { height: 14px; border-radius: 999px; background: #121a2e; border: 1px solid #26314c; }
+.storage-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(var(--glow), .7), rgb(var(--glow)));
+  box-shadow: 0 0 16px rgba(var(--glow), .85), 0 0 4px rgb(var(--glow));
+  transition: width .4s ease;
+}
+.storage-card .storage-stats { margin-top: 10px; color: #c3cbe0; font-size: .9rem; }
+.storage-percent { color: rgb(var(--glow)); font-weight: 700; }
+.storage-card-error { color: #ff9aab; margin: 0 0 10px; font-size: .88rem; }
+.storage-total { margin: 0 0 14px; color: #c3cbe0; font-size: .9rem; }
+@media (prefers-reduced-motion: reduce) { .storage-card[data-level="danger"] { animation: none; } }
