@@ -232,9 +232,9 @@ def main():
         and run.get("display_title", "").startswith("record-")
     }
 
-    segment_minutes = os.environ.get("SEGMENT_MINUTES", "30")
-    if segment_minutes not in {"30", "60"}:
-        raise ValueError("SEGMENT_MINUTES must be 30 or 60")
+    segment_minutes = os.environ.get("SEGMENT_MINUTES", "15")
+    if segment_minutes not in {"15", "30", "60"}:
+        raise ValueError("SEGMENT_MINUTES must be 15, 30, or 60")
     started_at = dt.datetime.now(ET).strftime("%Y%m%d_%H%M%S")
     dispatched = 0
     live_count = 0

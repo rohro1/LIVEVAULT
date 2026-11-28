@@ -586,12 +586,14 @@ def delete_recording(file_id, token):
 
 def fetch_storage_usage(token, account_name):
     status, _, raw = api_request(
-        f"{DRIVE_API}/about?fields=storageQuota",
+        f"{DRIVE_API}/about?fields=storageQuota,user(displayName,emailAddress)",
         headers={"Authorization": f"Bearer {token}"},
     )
     if status != 200:
         raise RuntimeError(f"Google Drive storage lookup failed (HTTP {status})")
-    quota = json.loads(raw).get("storageQuota", {})
+    about = json.loads(raw)
+    quota = about.get("storageQuota", {})
+    drive_user = about.get("user") or {}
     usage = int(quota.get("usage", 0))
     limit = quota.get("limit")  # absent entirely if unlimited
     endpoint = os.environ.get("DASHBOARD_API_URL", "").rstrip("/")
@@ -604,6 +606,8 @@ def fetch_storage_usage(token, account_name):
         "usage_bytes": usage,
         "limit_bytes": int(limit) if limit else None,
     }
+    payload["account_email"] = drive_user.get("emailAddress")
+    payload["account_name"] = drive_user.get("displayName")
     status, _, _ = api_request(
         endpoint + "/api/internal/drive-storage",
         method="POST",

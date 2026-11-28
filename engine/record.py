@@ -947,7 +947,7 @@ def main():
         raise ValueError("Invalid recording start time")
     next_part = int(first_part_text)
     segment_minutes = int(segment_text)
-    if next_part < 1 or segment_minutes not in {30, 60}:
+    if next_part < 1 or segment_minutes not in {15, 30, 60}:
         raise ValueError("Part number or segment duration is invalid")
 
     repo = os.environ.get("GITHUB_REPOSITORY", "")

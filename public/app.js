@@ -347,12 +347,17 @@ function renderRecordings(data) {
       row.append(cell);
     }
     const partCell = document.createElement("td");
-    const partLink = document.createElement("a");
-    partLink.href = recording.drive_url;
-    partLink.target = "_blank";
-    partLink.rel = "noopener noreferrer";
-    partLink.textContent = `part${String(recording.part_number).padStart(3, "0")}`;
-    partCell.append(partLink);
+    const playButton = document.createElement("button");
+    playButton.type = "button";
+    playButton.className = "link-button";
+    playButton.dataset.action = "play-recording";
+    playButton.dataset.driveId = recording.drive_id;
+    playButton.dataset.filename = recording.filename;
+    playButton.dataset.driveUrl = recording.drive_url;
+    playButton.dataset.meta = `@${recording.username} · started ${formatted} ET · ${formatDuration(recording.duration_seconds)}`;
+    playButton.title = "Play this recording here";
+    playButton.textContent = `▶ part${String(recording.part_number).padStart(3, "0")}`;
+    partCell.append(playButton);
     row.append(partCell);
     const sizeCell = document.createElement("td");
     sizeCell.textContent = formatBytes(recording.file_size);
@@ -615,6 +620,86 @@ function renderDiagnostics(data, events) {
   diagnosticConnection.className = `diagnostic-state ${failed ? "error" : "online"}`;
 }
 
+// LIVEVAULT storage panel
+const STORAGE_WARN_PERCENT = 70;
+const STORAGE_DANGER_PERCENT = 90;
+
+function formatStorageBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(unit > 2 ? 2 : unit ? 1 : 0)} ${units[unit]}`;
+}
+
+function renderStorage(storage) {
+  const panel = document.querySelector("#storage-panel");
+  if (!panel) return;
+  const fill = document.querySelector("#storage-bar-fill");
+  const track = document.querySelector("#storage-bar-track");
+  const label = document.querySelector("#storage-bar-label");
+  const percentLabel = document.querySelector("#storage-percent");
+  const badge = document.querySelector("#storage-level-badge");
+  const driveName = document.querySelector("#storage-drive-name");
+  const driveDetail = document.querySelector("#storage-drive-detail");
+  const updated = document.querySelector("#storage-updated");
+  const setLevel = (level, text) => {
+    panel.dataset.level = level;
+    badge.textContent = text;
+  };
+
+  if (!storage || !Number.isFinite(Number(storage.usage_bytes))) {
+    setLevel("unknown", "No data");
+    fill.style.width = "0%";
+    track.removeAttribute("aria-valuenow");
+    driveName.textContent = "Drive not reported yet";
+    driveDetail.textContent = "";
+    percentLabel.textContent = "";
+    updated.textContent = "";
+    label.textContent = "No storage report yet. Run the Manage Drive recordings workflow with the storage-usage action.";
+    return;
+  }
+
+  const usage = Number(storage.usage_bytes);
+  const limit = storage.limit_bytes === null || storage.limit_bytes === undefined
+    ? null
+    : Number(storage.limit_bytes);
+
+  driveName.textContent = storage.account_email || storage.account_name || "Connected Google Drive";
+  driveDetail.textContent = storage.account_email && storage.account_name
+    ? `${storage.account_name} · uploads go to the LIVEVAULT folder`
+    : "Uploads go to the LIVEVAULT folder";
+
+  if (limit && limit > 0) {
+    const percent = Math.min(100, (usage / limit) * 100);
+    const level = percent >= STORAGE_DANGER_PERCENT ? "danger"
+      : percent >= STORAGE_WARN_PERCENT ? "warn" : "ok";
+    setLevel(level, level === "danger" ? "Almost full" : level === "warn" ? "Filling up" : "Healthy");
+    fill.style.width = `${usage > 0 ? Math.max(percent, 1) : 0}%`;
+    track.setAttribute("aria-valuenow", percent.toFixed(1));
+    percentLabel.textContent = `${percent.toFixed(1)}% used`;
+    label.textContent = `${formatStorageBytes(usage)} of ${formatStorageBytes(limit)} used · ${formatStorageBytes(Math.max(0, limit - usage))} free`;
+  } else {
+    setLevel("ok", "Unlimited");
+    fill.style.width = "4%";
+    track.removeAttribute("aria-valuenow");
+    percentLabel.textContent = "";
+    label.textContent = `${formatStorageBytes(usage)} used · no storage limit reported`;
+  }
+
+  const updatedAt = storage.updated_at ? new Date(storage.updated_at) : null;
+  updated.textContent = updatedAt && Number.isFinite(updatedAt.getTime())
+    ? `Updated ${updatedAt.toLocaleString([], {
+      month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+      timeZone: "America/New_York", timeZoneName: "short",
+    })}`
+    : "";
+}
+
 async function fetchRecordingPage() {
   const requestId = ++recordingsRequestId;
   const data = await api(recordingUrl());
@@ -634,7 +719,7 @@ function formatGB(bytes) {
   return (bytes / (1024 ** 3)).toFixed(2);
 }
 
-function renderStorage(storageResponse) {
+function renderStorageLegacy(storageResponse) {
   const container = document.querySelector("#drive-storage-accounts");
   if (!container) return;
   const accounts = storageResponse.accounts?.length
@@ -980,3 +1065,68 @@ window.setInterval(() => {
 }, 30_000);
 
 window.setInterval(updateRecordingElapsed, 1_000);
+
+// LIVEVAULT in-site player
+const playerDialog = document.querySelector("#player-dialog");
+const playerVideo = document.querySelector("#player-video");
+const playerTitle = document.querySelector("#player-title");
+const playerMeta = document.querySelector("#player-meta");
+const playerError = document.querySelector("#player-error");
+const playerDownload = document.querySelector("#player-download");
+const playerDriveLink = document.querySelector("#player-drive-link");
+
+function stopPlayerMedia() {
+  playerVideo.pause();
+  playerVideo.removeAttribute("src");
+  playerVideo.load();
+}
+
+function openPlayer({ driveId, filename, meta, driveUrl }) {
+  const src = `/api/recordings/${encodeURIComponent(driveId)}/stream`;
+  playerTitle.textContent = filename;
+  playerMeta.textContent = meta;
+  playerError.classList.add("hidden");
+  playerDownload.href = src;
+  playerDownload.download = filename;
+  playerDriveLink.href = driveUrl;
+  playerVideo.src = src;
+  if (!playerDialog.open) playerDialog.showModal();
+  playerVideo.play().catch(() => {});
+}
+
+recordingsBody.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-action='play-recording']");
+  if (!button) return;
+  openPlayer(button.dataset);
+});
+
+playerVideo.addEventListener("error", async () => {
+  const src = playerVideo.getAttribute("src");
+  if (!src) return;
+  let message = "Your browser could not play this recording (it may use a codec your browser does not support). Use Download or Open in Google Drive instead.";
+  try {
+    const probe = await fetch(src, {
+      credentials: "same-origin",
+      headers: { Range: "bytes=0-0" },
+    });
+    if (!probe.ok) {
+      const body = await probe.json().catch(() => ({}));
+      message = body.error || `Playback failed (${probe.status})`;
+      if (probe.status === 401) {
+        playerDialog.close();
+        showLogin();
+        return;
+      }
+    }
+  } catch {
+    message = "Could not reach the server to play this recording.";
+  }
+  playerError.textContent = message;
+  playerError.classList.remove("hidden");
+});
+
+document.querySelector("#player-close").addEventListener("click", () => playerDialog.close());
+playerDialog.addEventListener("click", (event) => {
+  if (event.target === playerDialog) playerDialog.close();
+});
+playerDialog.addEventListener("close", stopPlayerMedia);

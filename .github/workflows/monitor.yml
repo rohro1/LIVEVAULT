@@ -19,7 +19,7 @@ jobs:
     env:
       TRACKED: ${{ vars.TRACKED }}
       TARGET_USERNAME: ${{ inputs.target_username }}
-      SEGMENT_MINUTES: ${{ vars.SEGMENT_MINUTES || '30' }}
+      SEGMENT_MINUTES: ${{ vars.SEGMENT_MINUTES || '15' }}
       QUIET_HOURS_ENABLED: ${{ vars.QUIET_HOURS_ENABLED || 'false' }}
       QUIET_START: ${{ vars.QUIET_START }}
       QUIET_END: ${{ vars.QUIET_END }}

@@ -67,18 +67,30 @@
           <ol id="activity" class="activity-list"></ol>
         </section>
 
-        <section class="panel">
+        <section class="panel storage-panel" id="storage-panel" data-level="unknown">
           <div class="section-title">
             <div>
               <h2>Drive storage</h2>
-              <p>Storage and health for each configured Google Drive account.</p>
+              <p>The Google Drive currently receiving your recordings.</p>
             </div>
-            <button id="refresh-storage" class="secondary" type="button">
-              Refresh storage
-            </button>
+            <span id="storage-level-badge" class="storage-badge">Checking</span>
           </div>
-          <div id="drive-storage-accounts" class="drive-storage-accounts">
-            <p class="empty-state">Loading storage usage...</p>
+          <div class="storage-drive">
+            <span class="storage-drive-dot" aria-hidden="true"></span>
+            <div>
+              <strong id="storage-drive-name">Connecting…</strong>
+              <small id="storage-drive-detail"></small>
+            </div>
+          </div>
+          <div id="storage-bar-wrap">
+            <div id="storage-bar-track" role="progressbar" aria-label="Drive storage used" aria-valuemin="0" aria-valuemax="100">
+              <div id="storage-bar-fill"></div>
+            </div>
+            <div class="storage-stats">
+              <span id="storage-bar-label">Loading storage usage...</span>
+              <span id="storage-percent"></span>
+            </div>
+            <p id="storage-updated" class="storage-updated"></p>
           </div>
         </section>
 
@@ -211,5 +223,21 @@
         </section>
       </div>
     </main>
+
+    <dialog id="player-dialog" class="player-dialog" aria-labelledby="player-title">
+      <div class="player-header">
+        <div>
+          <h2 id="player-title">Recording</h2>
+          <p id="player-meta"></p>
+        </div>
+        <button id="player-close" class="secondary" type="button">Close</button>
+      </div>
+      <video id="player-video" controls playsinline preload="metadata"></video>
+      <p id="player-error" class="player-error hidden" role="alert"></p>
+      <div class="player-footer">
+        <a id="player-download" href="#">Download</a>
+        <a id="player-drive-link" href="#" target="_blank" rel="noopener noreferrer">Open in Google Drive</a>
+      </div>
+    </dialog>
   </body>
 </html>

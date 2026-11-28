@@ -756,6 +756,82 @@ async function internalStatus(request, env) {
   return json({ ok: true });
 }
 
+// LIVEVAULT in-site playback: stream a recording from Google Drive
+let driveTokenCache = { token: "", expiresAt: 0 };
+
+async function driveAccessToken(env) {
+  if (!env.DRIVE_CLIENT_ID || !env.DRIVE_CLIENT_SECRET || !env.DRIVE_REFRESH_TOKEN) {
+    throw new HttpError(
+      503,
+      "In-site playback is not configured; add the Drive OAuth secrets to Cloudflare Pages",
+    );
+  }
+  if (driveTokenCache.token && driveTokenCache.expiresAt > Date.now() + 60_000) {
+    return driveTokenCache.token;
+  }
+  const response = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: env.DRIVE_CLIENT_ID,
+      client_secret: env.DRIVE_CLIENT_SECRET,
+      refresh_token: env.DRIVE_REFRESH_TOKEN,
+      grant_type: "refresh_token",
+    }),
+  });
+  if (!response.ok) throw new HttpError(502, `Google OAuth refresh failed (HTTP ${response.status})`);
+  const data = await response.json();
+  if (!data.access_token) throw new HttpError(502, "Google OAuth response had no access token");
+  driveTokenCache = {
+    token: data.access_token,
+    expiresAt: Date.now() + (Number(data.expires_in) || 3600) * 1000,
+  };
+  return driveTokenCache.token;
+}
+
+async function streamRecording(request, env, rawId) {
+  let driveId;
+  try {
+    driveId = decodeURIComponent(rawId);
+  } catch {
+    throw new HttpError(400, "Recording id is invalid");
+  }
+  if (!/^[A-Za-z0-9_-]{10,200}$/.test(driveId)) throw new HttpError(400, "Recording id is invalid");
+  const recording = await env.DB.prepare(
+    "SELECT drive_id FROM recordings WHERE drive_id = ?",
+  ).bind(driveId).first();
+  if (!recording) throw new HttpError(404, "Recording was not found");
+
+  const headers = {
+    Authorization: `Bearer ${await driveAccessToken(env)}`,
+    "User-Agent": "LIVEVAULT-dashboard",
+  };
+  const range = request.headers.get("Range");
+  if (range && /^bytes=\d*-\d*$/.test(range)) headers.Range = range;
+
+  const upstream = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?alt=media&supportsAllDrives=true`,
+    { headers },
+  );
+  if (upstream.status === 401) driveTokenCache = { token: "", expiresAt: 0 };
+  if (upstream.status === 404) throw new HttpError(404, "This recording is no longer in Google Drive");
+  if (![200, 206, 416].includes(upstream.status)) {
+    throw new HttpError(502, `Google Drive playback failed (HTTP ${upstream.status})`);
+  }
+  const out = new Headers({
+    "Content-Type": "video/mp4",
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "private, max-age=3600",
+    "Content-Disposition": "inline",
+    "X-Content-Type-Options": "nosniff",
+  });
+  for (const name of ["Content-Length", "Content-Range"]) {
+    const value = upstream.headers.get(name);
+    if (value) out.set(name, value);
+  }
+  return new Response(upstream.body, { status: upstream.status, headers: out });
+}
+
 async function handle(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -906,6 +982,10 @@ async function handle(request, env) {
         error: null,
         usage_bytes: body.usage_bytes,
         limit_bytes: limitBytes,
+        account_email: typeof body.account_email === "string"
+          ? body.account_email.trim().slice(0, 200) || null : null,
+        account_name: typeof body.account_name === "string"
+          ? body.account_name.trim().slice(0, 200) || null : null,
         updated_at: checkedAt,
         checked_at: checkedAt,
       });
@@ -1176,6 +1256,10 @@ async function handle(request, env) {
     requireSameOrigin(request);
     await dispatchDriveMaintenance(env, "storage-usage");
     return json({ ok: true, queued: true }, 202);
+  }
+  const streamMatch = path.match(/^\/api\/recordings\/([^/]+)\/stream$/);
+  if (streamMatch && request.method === "GET") {
+    return streamRecording(request, env, streamMatch[1]);
   }
   if (path === "/api/drive-storage" && request.method === "GET") {
     const rows = await env.DB.prepare(
