@@ -1048,7 +1048,7 @@ def main():
         if not resolve_stream(username, Path(temp_dir)):
             print("RESULT: account is offline; handoff skipped")
             return
-    dispatch_handoff(repo, token, ref, host_key, next_part, stamp, segment_minutes)
+    dispatch_handoff(repo, token, ref, host_key, next_part, stamp, 15)
 
 
 if __name__ == "__main__":
