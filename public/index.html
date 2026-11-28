@@ -7,6 +7,8 @@
     <title>LIVEVAULT</title>
     <link rel="stylesheet" href="/style.css">
     <script src="/app.js" defer></script>
+    <script src="/mpegts.js" defer></script>
+    <script src="/live.js" defer></script>
     <script src="/bulk.js" defer></script>
   </head>
   <body>
@@ -238,6 +240,17 @@
       </div>
       <video id="player-video" controls controlsList="nodownload" disablePictureInPicture playsinline preload="metadata"></video>
       <p id="player-error" class="player-error hidden" role="alert"></p>
+    </dialog>
+  <dialog id="live-dialog" class="player-dialog" aria-labelledby="live-title">
+      <div class="player-header">
+        <div>
+          <h2 id="live-title">Live</h2>
+          <p id="live-status"></p>
+        </div>
+        <button id="live-close" class="secondary" type="button">Close</button>
+      </div>
+      <video id="live-video" controls controlsList="nodownload" disablePictureInPicture playsinline></video>
+      <p id="live-error" class="player-error hidden" role="alert"></p>
     </dialog>
   </body>
 </html>

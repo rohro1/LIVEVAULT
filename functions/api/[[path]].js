@@ -863,6 +863,132 @@ async function streamRecording(request, env, rawId) {
   throw new HttpError(404, "This recording is no longer available in Google Drive");
 }
 
+// LIVEVAULT live viewing: relay a tracked account's live stream to the dashboard
+const LIVE_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+const LIVE_PREFERENCE = ["hd", "hd_60", "sd", "origin", "uhd", "uhd_60", "ld", "md"];
+
+function liveStreamOptions(room) {
+  const options = [];
+  if (!room || typeof room !== "object") return options;
+  for (const [key, codec] of [["streamData", "h264"], ["hevcStreamData", "hevc"]]) {
+    const pull = room[key] && room[key].pull_data;
+    let raw = pull && pull.stream_data;
+    if (!raw) continue;
+    try {
+      if (typeof raw === "string") raw = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    const data = raw && raw.data;
+    if (!data || typeof data !== "object") continue;
+    for (const [quality, rendition] of Object.entries(data)) {
+      const main = rendition && rendition.main;
+      if (!main || typeof main !== "object") continue;
+      for (const fmt of ["flv", "hls"]) {
+        if (typeof main[fmt] === "string" && main[fmt]) {
+          options.push({ codec, quality, fmt, url: main[fmt] });
+        }
+      }
+    }
+  }
+  return options;
+}
+
+async function liveStreamUrl(username) {
+  const statusUrl = "https://www.tiktok.com/api-live/user/room/?aid=1988&uniqueId=" +
+    encodeURIComponent(username) + "&sourceType=54";
+  let response;
+  try {
+    response = await fetch(statusUrl, {
+      headers: {
+        "User-Agent": LIVE_UA,
+        Accept: "application/json, text/plain, */*",
+        Referer: `https://www.tiktok.com/@${encodeURIComponent(username)}/live`,
+      },
+    });
+  } catch {
+    throw new HttpError(502, "Could not reach TikTok from the server");
+  }
+  if (!response.ok) {
+    throw new HttpError(
+      502,
+      response.status === 403
+        ? "TikTok refused the request from the server (HTTP 403)"
+        : `TikTok status request failed (HTTP ${response.status})`,
+    );
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new HttpError(502, "TikTok returned an unreadable response");
+  }
+  const data = payload && payload.data;
+  const user = data && data.user;
+  if (!user || user.status === 4) throw new HttpError(404, "This account is not live right now");
+  const choices = liveStreamOptions(data.liveRoom)
+    .filter((option) => option.codec === "h264" && option.fmt === "flv");
+  if (!choices.length) {
+    throw new HttpError(404, "TikTok is not offering a browser-playable stream right now");
+  }
+  const rank = (quality) => {
+    const index = LIVE_PREFERENCE.indexOf(quality);
+    return index === -1 ? 99 : index;
+  };
+  choices.sort((a, b) => rank(a.quality) - rank(b.quality));
+  let url;
+  try {
+    url = new URL(choices[0].url);
+  } catch {
+    throw new HttpError(502, "TikTok returned an invalid stream address");
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new HttpError(502, "TikTok returned an invalid stream address");
+  }
+  return url.toString();
+}
+
+async function relayLive(request, env, rawUsername) {
+  const dest = request.headers.get("Sec-Fetch-Dest");
+  if (dest === "document" || dest === "iframe" || dest === "embed" || dest === "object") {
+    throw new HttpError(403, "Live video can only be watched inside the dashboard");
+  }
+  let username;
+  try {
+    username = trackedUsername(decodeURIComponent(rawUsername));
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(400, "Username is invalid");
+  }
+  const account = await env.DB.prepare(
+    "SELECT active FROM accounts WHERE username = ?",
+  ).bind(username).first();
+  if (!account) throw new HttpError(404, "Account is not tracked");
+
+  const streamUrl = await liveStreamUrl(username);
+  let upstream;
+  try {
+    upstream = await fetch(streamUrl, {
+      headers: { "User-Agent": LIVE_UA, Referer: "https://www.tiktok.com/" },
+      signal: request.signal,
+    });
+  } catch {
+    throw new HttpError(502, "Could not open the live stream");
+  }
+  if (!upstream.ok || !upstream.body) {
+    try { await upstream.body?.cancel(); } catch {}
+    throw new HttpError(502, `TikTok stream request failed (HTTP ${upstream.status})`);
+  }
+  return new Response(upstream.body, {
+    status: 200,
+    headers: {
+      "Content-Type": "video/x-flv",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
 async function handle(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -1291,6 +1417,10 @@ async function handle(request, env) {
   const streamMatch = path.match(/^\/api\/recordings\/([^/]+)\/stream$/);
   if (streamMatch && request.method === "GET") {
     return streamRecording(request, env, streamMatch[1]);
+  }
+  const liveMatch = path.match(/^\/api\/live\/([^/]+)\/stream$/);
+  if (liveMatch && request.method === "GET") {
+    return relayLive(request, env, liveMatch[1]);
   }
   if (path === "/api/drive-storage" && request.method === "GET") {
     const rows = await env.DB.prepare(

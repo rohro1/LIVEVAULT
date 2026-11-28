@@ -368,3 +368,11 @@ button.link-button {
 .account-list li:has(.status-pill.online) > div:first-child > a {
   text-shadow: 0 0 10px rgba(87, 217, 138, .6);
 }
+
+/* LIVEVAULT live viewing */
+button.watch-live {
+  background: #ff3b5c;
+  color: #fff;
+  box-shadow: 0 0 14px rgba(255, 59, 92, .55);
+}
+#live-video { display: block; width: 100%; max-height: 72vh; background: #000; }
