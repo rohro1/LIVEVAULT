@@ -923,7 +923,7 @@ async function liveStreamUrl(username, requestedQuality = 'auto') {
   const data = payload && payload.data;
   const user = data && data.user;
   if (!user || user.status === 4) throw new HttpError(404, "This account is not live right now");
-  const allowed = ["720p", "1080p"];
+  const allowed = ["auto", "360p", "480p", "720p", "1080p"];
   if (!allowed.includes(requestedQuality)) {
     throw new HttpError(400, "Unsupported video quality");
   }
@@ -946,8 +946,11 @@ async function liveStreamUrl(username, requestedQuality = 'auto') {
   };
 
   const target = {
+    "360p": 1,
+    "480p": 2,
     "720p": 3,
     "1080p": 4,
+    "auto": 4,
   }[requestedQuality];
 
   // Select the highest rendition at or below the requested tier.
