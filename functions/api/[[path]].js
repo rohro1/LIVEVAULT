@@ -756,40 +756,42 @@ async function internalStatus(request, env) {
   return json({ ok: true });
 }
 
-// LIVEVAULT in-site playback: stream a recording from Google Drive
-let driveTokenCache = { token: "", expiresAt: 0 };
+// LIVEVAULT in-site playback (multi-drive): stream a recording from whichever Drive holds it
+const DRIVE_TOKEN_NAMES = [
+  "DRIVE_REFRESH_TOKEN",
+  ...Array.from({ length: 8 }, (_, i) => `DRIVE${i + 2}_REFRESH_TOKEN`),
+];
+const driveTokenCache = new Map();
+const driveFileOwner = new Map();
 
-async function driveAccessToken(env) {
-  if (!env.DRIVE_CLIENT_ID || !env.DRIVE_CLIENT_SECRET || !env.DRIVE_REFRESH_TOKEN) {
-    throw new HttpError(
-      503,
-      "In-site playback is not configured; add the Drive OAuth secrets to Cloudflare Pages",
-    );
-  }
-  if (driveTokenCache.token && driveTokenCache.expiresAt > Date.now() + 60_000) {
-    return driveTokenCache.token;
-  }
+async function driveAccessToken(env, name, force = false) {
+  const cached = driveTokenCache.get(name);
+  if (!force && cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
   const response = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       client_id: env.DRIVE_CLIENT_ID,
       client_secret: env.DRIVE_CLIENT_SECRET,
-      refresh_token: env.DRIVE_REFRESH_TOKEN,
+      refresh_token: env[name],
       grant_type: "refresh_token",
     }),
   });
-  if (!response.ok) throw new HttpError(502, `Google OAuth refresh failed (HTTP ${response.status})`);
+  if (!response.ok) throw new Error(`oauth ${response.status}`);
   const data = await response.json();
-  if (!data.access_token) throw new HttpError(502, "Google OAuth response had no access token");
-  driveTokenCache = {
+  if (!data.access_token) throw new Error("oauth returned no token");
+  driveTokenCache.set(name, {
     token: data.access_token,
     expiresAt: Date.now() + (Number(data.expires_in) || 3600) * 1000,
-  };
-  return driveTokenCache.token;
+  });
+  return data.access_token;
 }
 
 async function streamRecording(request, env, rawId) {
+  const dest = request.headers.get("Sec-Fetch-Dest");
+  if (dest === "document" || dest === "iframe" || dest === "embed" || dest === "object") {
+    throw new HttpError(403, "Recordings can only be played inside the dashboard");
+  }
   let driveId;
   try {
     driveId = decodeURIComponent(rawId);
@@ -802,34 +804,63 @@ async function streamRecording(request, env, rawId) {
   ).bind(driveId).first();
   if (!recording) throw new HttpError(404, "Recording was not found");
 
-  const headers = {
-    Authorization: `Bearer ${await driveAccessToken(env)}`,
-    "User-Agent": "LIVEVAULT-dashboard",
-  };
-  const range = request.headers.get("Range");
-  if (range && /^bytes=\d*-\d*$/.test(range)) headers.Range = range;
+  const names = DRIVE_TOKEN_NAMES.filter((name) => env[name]);
+  if (!env.DRIVE_CLIENT_ID || !env.DRIVE_CLIENT_SECRET || !names.length) {
+    throw new HttpError(
+      503,
+      "In-site playback is not configured; add the Drive OAuth secrets to Cloudflare Pages",
+    );
+  }
+  const known = driveFileOwner.get(driveId);
+  names.sort((a, b) => (b === known) - (a === known));
 
-  const upstream = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?alt=media&supportsAllDrives=true`,
-    { headers },
-  );
-  if (upstream.status === 401) driveTokenCache = { token: "", expiresAt: 0 };
-  if (upstream.status === 404) throw new HttpError(404, "This recording is no longer in Google Drive");
-  if (![200, 206, 416].includes(upstream.status)) {
+  const range = request.headers.get("Range");
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?alt=media&supportsAllDrives=true`;
+  let authFailures = 0;
+  for (const name of names) {
+    let upstream = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let token;
+      try {
+        token = await driveAccessToken(env, name, attempt === 1);
+      } catch {
+        authFailures += 1;
+        upstream = null;
+        break;
+      }
+      const headers = { Authorization: `Bearer ${token}`, "User-Agent": "LIVEVAULT-dashboard" };
+      if (range && /^bytes=\d*-\d*$/.test(range)) headers.Range = range;
+      upstream = await fetch(url, { headers });
+      if (upstream.status !== 401) break;
+      driveTokenCache.delete(name);
+    }
+    if (!upstream) continue;
+    if ([200, 206, 416].includes(upstream.status)) {
+      driveFileOwner.set(driveId, name);
+      const out = new Headers({
+        "Content-Type": "video/mp4",
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": "inline",
+        "X-Content-Type-Options": "nosniff",
+      });
+      for (const header of ["Content-Length", "Content-Range"]) {
+        const value = upstream.headers.get(header);
+        if (value) out.set(header, value);
+      }
+      return new Response(upstream.body, { status: upstream.status, headers: out });
+    }
+    upstream.body?.cancel().catch(() => {});
+    if ([401, 403, 404].includes(upstream.status)) continue;
     throw new HttpError(502, `Google Drive playback failed (HTTP ${upstream.status})`);
   }
-  const out = new Headers({
-    "Content-Type": "video/mp4",
-    "Accept-Ranges": "bytes",
-    "Cache-Control": "private, max-age=3600",
-    "Content-Disposition": "inline",
-    "X-Content-Type-Options": "nosniff",
-  });
-  for (const name of ["Content-Length", "Content-Range"]) {
-    const value = upstream.headers.get(name);
-    if (value) out.set(name, value);
+  if (authFailures === names.length) {
+    throw new HttpError(
+      502,
+      "Google sign-in failed for the configured Drives; a refresh token may have been revoked or expired",
+    );
   }
-  return new Response(upstream.body, { status: upstream.status, headers: out });
+  throw new HttpError(404, "This recording is no longer available in Google Drive");
 }
 
 async function handle(request, env) {
@@ -1268,6 +1299,8 @@ async function handle(request, env) {
     const byAccount = new Map();
     for (const row of rows.results || []) {
       const storage = JSON.parse(row.value);
+      delete storage.account_email;
+      delete storage.account_name;
       storage.account ||= "drive1";
       const previous = byAccount.get(storage.account);
       if (!previous || String(storage.checked_at || storage.updated_at || "") >

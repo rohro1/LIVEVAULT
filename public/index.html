@@ -236,12 +236,8 @@
         </div>
         <button id="player-close" class="secondary" type="button">Close</button>
       </div>
-      <video id="player-video" controls playsinline preload="metadata"></video>
+      <video id="player-video" controls controlsList="nodownload" disablePictureInPicture playsinline preload="metadata"></video>
       <p id="player-error" class="player-error hidden" role="alert"></p>
-      <div class="player-footer">
-        <a id="player-download" href="#">Download</a>
-        <a id="player-drive-link" href="#" target="_blank" rel="noopener noreferrer">Open in Google Drive</a>
-      </div>
     </dialog>
   </body>
 </html>

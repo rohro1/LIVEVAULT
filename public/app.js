@@ -353,7 +353,6 @@ function renderRecordings(data) {
     playButton.dataset.action = "play-recording";
     playButton.dataset.driveId = recording.drive_id;
     playButton.dataset.filename = recording.filename;
-    playButton.dataset.driveUrl = recording.drive_url;
     playButton.dataset.meta = `@${recording.username} · started ${formatted} ET · ${formatDuration(recording.duration_seconds)}`;
     playButton.title = "Play this recording here";
     playButton.textContent = `▶ part${String(recording.part_number).padStart(3, "0")}`;
@@ -683,9 +682,6 @@ function renderStorage(response) {
     head.append(el("span", "storage-drive-dot"));
     const title = el("div", "storage-card-title");
     title.append(el("strong", "", account.account || "drive1"));
-    if (account.account_email || account.account_name) {
-      title.append(el("small", "", account.account_email || account.account_name));
-    }
     head.append(title);
     head.append(el("span", "storage-badge", hasLimit || level === "unknown" ? STORAGE_TEXT[level] : "Unlimited"));
     card.append(head);
@@ -1098,8 +1094,6 @@ const playerVideo = document.querySelector("#player-video");
 const playerTitle = document.querySelector("#player-title");
 const playerMeta = document.querySelector("#player-meta");
 const playerError = document.querySelector("#player-error");
-const playerDownload = document.querySelector("#player-download");
-const playerDriveLink = document.querySelector("#player-drive-link");
 
 function stopPlayerMedia() {
   playerVideo.pause();
@@ -1112,9 +1106,6 @@ function openPlayer({ driveId, filename, meta, driveUrl }) {
   playerTitle.textContent = filename;
   playerMeta.textContent = meta;
   playerError.classList.add("hidden");
-  playerDownload.href = src;
-  playerDownload.download = filename;
-  playerDriveLink.href = driveUrl;
   playerVideo.src = src;
   if (!playerDialog.open) playerDialog.showModal();
   playerVideo.play().catch(() => {});
@@ -1129,7 +1120,7 @@ recordingsBody.addEventListener("click", (event) => {
 playerVideo.addEventListener("error", async () => {
   const src = playerVideo.getAttribute("src");
   if (!src) return;
-  let message = "Your browser could not play this recording (it may use a codec your browser does not support). Use Download or Open in Google Drive instead.";
+  let message = "Your browser could not play this recording (it may use a codec your browser does not support).";
   try {
     const probe = await fetch(src, {
       credentials: "same-origin",
@@ -1156,3 +1147,6 @@ playerDialog.addEventListener("click", (event) => {
   if (event.target === playerDialog) playerDialog.close();
 });
 playerDialog.addEventListener("close", stopPlayerMedia);
+
+// LIVEVAULT no right-click on player
+playerVideo.addEventListener("contextmenu", (event) => event.preventDefault());
