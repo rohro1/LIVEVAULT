@@ -891,7 +891,7 @@ function liveStreamOptions(room) {
   return options;
 }
 
-async function liveStreamUrl(username) {
+async function liveStreamUrl(username, requestedQuality = 'auto') {
   const statusUrl = "https://www.tiktok.com/api-live/user/room/?aid=1988&uniqueId=" +
     encodeURIComponent(username) + "&sourceType=54";
   let response;
@@ -923,26 +923,56 @@ async function liveStreamUrl(username) {
   const data = payload && payload.data;
   const user = data && data.user;
   if (!user || user.status === 4) throw new HttpError(404, "This account is not live right now");
+  const allowed = ["auto", "360p", "480p", "720p", "1080p"];
+  if (!allowed.includes(requestedQuality)) {
+    throw new HttpError(400, "Unsupported video quality");
+  }
+
   const choices = liveStreamOptions(data.liveRoom)
     .filter((option) => option.codec === "h264" && option.fmt === "flv");
+
   if (!choices.length) {
     throw new HttpError(404, "TikTok is not offering a browser-playable stream right now");
   }
-  const rank = (quality) => {
-    const index = LIVE_PREFERENCE.indexOf(quality);
-    return index === -1 ? 99 : index;
+
+  // TikTok rendition names are not guaranteed to represent exact resolutions.
+  // These tiers are approximate quality groups, not resolution guarantees.
+  const tier = (quality) => {
+    if (["ld", "md"].includes(quality)) return 1;
+    if (quality === "sd") return 2;
+    if (["hd", "hd_60"].includes(quality)) return 3;
+    if (["uhd", "uhd_60", "origin"].includes(quality)) return 4;
+    return 0;
   };
-  choices.sort((a, b) => rank(a.quality) - rank(b.quality));
+
+  const target = {
+    "360p": 1,
+    "480p": 2,
+    "720p": 3,
+    "1080p": 4,
+    "auto": 4,
+  }[requestedQuality];
+
+  // Select the highest rendition at or below the requested tier.
+  // If TikTok offers no rendition in that range, use its lowest available.
+  let eligible = choices.filter((option) => tier(option.quality) <= target);
+  if (!eligible.length) eligible = choices;
+
+  eligible.sort((a, b) => tier(b.quality) - tier(a.quality));
+  const selected = eligible[0];
+
   let url;
   try {
-    url = new URL(choices[0].url);
+    url = new URL(selected.url);
   } catch {
     throw new HttpError(502, "TikTok returned an invalid stream address");
   }
+
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new HttpError(502, "TikTok returned an invalid stream address");
   }
-  return url.toString();
+
+  return { url: url.toString(), quality: selected.quality };
 }
 
 async function relayLive(request, env, rawUsername) {
@@ -962,10 +992,11 @@ async function relayLive(request, env, rawUsername) {
   ).bind(username).first();
   if (!account) throw new HttpError(404, "Account is not tracked");
 
-  const streamUrl = await liveStreamUrl(username);
+  const requestedQuality = new URL(request.url).searchParams.get("quality") || "auto";
+  const selectedStream = await liveStreamUrl(username, requestedQuality);
   let upstream;
   try {
-    upstream = await fetch(streamUrl, {
+    upstream = await fetch(selectedStream.url, {
       headers: { "User-Agent": LIVE_UA, Referer: "https://www.tiktok.com/" },
       signal: request.signal,
     });
@@ -982,6 +1013,7 @@ async function relayLive(request, env, rawUsername) {
       "Content-Type": "video/x-flv",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
+      "X-Live-Quality": selectedStream.quality,
     },
   });
 }
