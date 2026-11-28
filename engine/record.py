@@ -160,6 +160,26 @@ def refresh_tracked_user(host_key, repo, token, secret):
 def drive_accounts():
     raw = os.environ.get("DRIVE_ACCOUNTS", "").strip()
     if not raw:
+        client_id = os.environ.get("DRIVE_CLIENT_ID", "")
+        client_secret = os.environ.get("DRIVE_CLIENT_SECRET", "")
+        numbered = []
+        for number in range(2, MAX_DRIVE_ACCOUNTS + 1):
+            numbered_token = os.environ.get(f"DRIVE{number}_REFRESH_TOKEN", "").strip()
+            if numbered_token:
+                numbered.append({
+                    "name": f"drive{number}",
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "refresh_token": numbered_token,
+                })
+        if numbered:
+            return [{
+                "name": PRIMARY_DRIVE_ACCOUNT,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": os.environ.get("DRIVE_REFRESH_TOKEN", ""),
+            }] + numbered
+    if not raw:
         return [{
             "name": PRIMARY_DRIVE_ACCOUNT,
             "client_id": os.environ.get("DRIVE_CLIENT_ID", ""),

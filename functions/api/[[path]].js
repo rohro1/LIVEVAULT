@@ -1046,6 +1046,30 @@ async function handle(request, env) {
     await queueManualMonitor(env, username);
     return json({ ok: true, queued: true, username }, 202);
   }
+  if (path === "/api/accounts-bulk" && request.method === "POST") {
+    requireSameOrigin(request);
+    const body = await readJson(request);
+    if (typeof body.active !== "boolean") throw new HttpError(400, "Active must be true or false");
+    const flag = body.active ? 1 : 0;
+    const result = await env.DB.prepare("UPDATE accounts SET active = ? WHERE active != ?")
+      .bind(flag, flag).run();
+    if (!body.active) {
+      await env.DB.prepare(
+        "UPDATE account_status SET recorder_status = 'idle', recording_started_at = NULL",
+      ).run();
+    }
+    await logAccountLifecycle(
+      env, null,
+      body.active ? "resumed_all" : "paused_all",
+      body.active ? "All accounts resumed" : "All accounts paused",
+    );
+    await syncTracked(env);
+    let checkQueued = false;
+    if (body.active) {
+      try { await queueManualMonitor(env, null); checkQueued = true; } catch {}
+    }
+    return json({ ok: true, changed: result.meta.changes || 0, check_queued: checkQueued });
+  }
   if (path.startsWith("/api/accounts/") && request.method === "PATCH") {
     requireSameOrigin(request);
     const username = trackedUsername(decodeURIComponent(path.slice("/api/accounts/".length)));

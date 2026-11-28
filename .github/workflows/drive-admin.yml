@@ -1,5 +1,7 @@
 name: Manage Drive recordings
 on:
+  schedule:
+    - cron: "17 9 * * *"
   workflow_dispatch:
     inputs:
       action:
@@ -29,6 +31,10 @@ jobs:
       DRIVE_CLIENT_SECRET: ${{ secrets.DRIVE_CLIENT_SECRET }}
       DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
       DRIVE_ACCOUNTS: ${{ secrets.DRIVE_ACCOUNTS }}
+      DRIVE2_REFRESH_TOKEN: ${{ secrets.DRIVE2_REFRESH_TOKEN }}
+      DRIVE3_REFRESH_TOKEN: ${{ secrets.DRIVE3_REFRESH_TOKEN }}
+      DRIVE4_REFRESH_TOKEN: ${{ secrets.DRIVE4_REFRESH_TOKEN }}
+      DRIVE5_REFRESH_TOKEN: ${{ secrets.DRIVE5_REFRESH_TOKEN }}
       DASHBOARD_API_URL: ${{ vars.DASHBOARD_API_URL }}
       DASHBOARD_API_TOKEN: ${{ secrets.DASHBOARD_API_TOKEN }}
     steps:
@@ -38,6 +44,6 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
       - name: Run Drive operation
         env:
-          ACTION: ${{ inputs.action }}
+          ACTION: ${{ inputs.action || 'storage-usage' }}
           DRIVE_ID: ${{ inputs.drive_id }}
         run: python3 engine/drive_admin.py "$ACTION" "$DRIVE_ID"
