@@ -154,7 +154,7 @@ function renderAccounts(accounts) {
     const recording = document.createElement("span");
     recording.className = `status-pill ${account.recorder_status === "recording" ? "recording" : ""}`;
     recording.textContent = account.recorder_status === "recording"
-      ? "Recording"
+      ? "LIVE"
       : account.recorder_status === "queued"
         ? "Starting"
         : account.recorder_status === "error"
@@ -170,6 +170,22 @@ function renderAccounts(accounts) {
       elapsed.setAttribute("aria-label", "Recording duration");
       recording.append(" ", elapsed);
     }
+    if (account.active && account.online === true && !stale &&
+        account.recorder_status === "recording") {
+      const destination = document.createElement("span");
+      destination.className = "drive-target-pill";
+
+      destination.textContent = account.latest_drive_account
+        ? `Last saved: ${account.latest_drive_account}`
+        : "Drive upload pending";
+
+      destination.title = account.latest_drive_account
+        ? "Most recently verified Google Drive upload destination. The next segment may use another account."
+        : "Recording has started. Waiting for the first verified Google Drive upload.";
+
+      status.append(destination);
+    }
+
     status.append(online, recording);
     if (account.checked_at) {
       const checked = document.createElement("small");

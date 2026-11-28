@@ -493,7 +493,12 @@ async function accountList(env) {
     `SELECT accounts.username, accounts.active, accounts.created_at,
            account_status.online, account_status.recorder_status,
            account_status.recording_started_at, account_status.checked_at,
-           account_status.last_online_at
+           account_status.last_online_at,
+           (SELECT recordings.drive_account
+            FROM recordings
+            WHERE recordings.username = accounts.username
+            ORDER BY recordings.created_at DESC
+            LIMIT 1) AS latest_drive_account
     FROM accounts LEFT JOIN account_status USING (username)
     ORDER BY accounts.username`,
   ).all();
