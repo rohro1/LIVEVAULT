@@ -681,13 +681,10 @@ async function addActivity(env, username, message) {
   await env.DB.prepare(
     "INSERT INTO activity_logs (username, message) VALUES (?, ?)",
   ).bind(username || null, safeMessage).run();
-  const cutoff = await env.DB.prepare(
-    "SELECT id FROM activity_logs ORDER BY id DESC LIMIT 1 OFFSET 500",
-  ).first();
-  if (cutoff) {
+  if (Math.random() < 0.05) {
     await env.DB.prepare(
-      "DELETE FROM activity_logs WHERE id <= ?",
-    ).bind(cutoff.id).run();
+      "DELETE FROM activity_logs WHERE id <= (SELECT MAX(id) FROM activity_logs) - 500",
+    ).run();
   }
 }
 
