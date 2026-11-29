@@ -93,6 +93,14 @@ class Relay:
                     break
                 sent += len(chunk)
                 self.last_data = self.clock()
+
+                if self.pumps > 1 and sent == len(chunk):
+                    print(
+                        "RESULT: reconnect data forwarded to segmenter "
+                        f"({sent} bytes)",
+                        flush=True,
+                    )
+
         finally:
             if source.poll() is None:
                 source.terminate()
@@ -125,7 +133,7 @@ class Relay:
                     resolved = None
                 if resolved:
                     url = resolved[0]
-                    print("RESULT: stream reconnected without splitting the part")
+                    print("RESULT: reconnect URL resolved; waiting for stream data")
                 else:
                     self.sleep(3)
         finally:
