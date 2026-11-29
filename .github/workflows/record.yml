@@ -60,7 +60,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install FFmpeg
-        run: { command -v ffmpeg >/dev/null && ffmpeg -hide_banner -encoders 2>/dev/null | grep libx264 >/dev/null; } || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null; }
+        run: |
+          if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep libx264 >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null
+          fi
       - name: Record and upload verified parts
         env:
           HOST_KEY: ${{ inputs.host_key }}
