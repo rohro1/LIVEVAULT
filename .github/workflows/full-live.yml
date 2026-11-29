@@ -1,0 +1,42 @@
+name: Build full live recording
+run-name: full-live-${{ inputs.username }}
+on:
+  workflow_dispatch:
+    inputs:
+      username:
+        description: TikTok username
+        required: true
+        type: string
+      started_at:
+        description: Session start stamp (YYYYMMDD_HHMMSS)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: livevault-full-live
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DRIVE_CLIENT_ID: ${{ secrets.DRIVE_CLIENT_ID }}
+      DRIVE_CLIENT_SECRET: ${{ secrets.DRIVE_CLIENT_SECRET }}
+      DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
+      DRIVE_ACCOUNTS: ${{ secrets.DRIVE_ACCOUNTS }}
+      DRIVE2_REFRESH_TOKEN: ${{ secrets.DRIVE2_REFRESH_TOKEN }}
+      DRIVE3_REFRESH_TOKEN: ${{ secrets.DRIVE3_REFRESH_TOKEN }}
+      DRIVE4_REFRESH_TOKEN: ${{ secrets.DRIVE4_REFRESH_TOKEN }}
+      DRIVE5_REFRESH_TOKEN: ${{ secrets.DRIVE5_REFRESH_TOKEN }}
+      DASHBOARD_API_URL: ${{ vars.DASHBOARD_API_URL }}
+      DASHBOARD_API_TOKEN: ${{ secrets.DASHBOARD_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+      - name: Build and upload the full recording
+        env:
+          FULL_USERNAME: ${{ inputs.username }}
+          FULL_STARTED_AT: ${{ inputs.started_at }}
+        run: python3 engine/full_live.py "$FULL_USERNAME" "$FULL_STARTED_AT"

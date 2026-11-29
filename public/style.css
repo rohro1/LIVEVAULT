@@ -376,3 +376,16 @@ button.watch-live {
   box-shadow: 0 0 14px rgba(255, 59, 92, .55);
 }
 #live-video { display: block; width: 100%; aspect-ratio: 16 / 9; height: auto; max-height: 72vh; background: #000; object-fit: contain; }
+
+/* LIVEVAULT full live */
+.full-live-list { list-style: none; padding: 0; margin: 16px 0 0; }
+.full-live-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 14px 0; border-top: 1px solid #26314c; }
+.full-live-info { display: flex; flex-direction: column; gap: 3px; }
+.full-live-info small { color: #9da8c2; }
+.full-live-info .full-live-expiry { color: #9af0c1; }
+.full-live-status { min-height: 1.2em; color: #a9b9ff; margin: 12px 0 0; font-size: .9rem; }
+.full-live-status.error { color: #ff9aab; }
+.full-live-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 20px 4px; color: #c3cbe0; }
+.full-live-live { padding: 4px 20px 16px; display: flex; flex-direction: column; gap: 8px; }
+button.full-badge { color: #9af0c1; font-weight: 800; }
+@media (max-width: 600px) { .full-live-item { grid-template-columns: 1fr; } }
