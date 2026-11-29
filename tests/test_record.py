@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
+import os as _os
+_os.environ.setdefault("RECORD_RELAY", "0")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 
 from record import (

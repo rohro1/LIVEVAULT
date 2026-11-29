@@ -189,12 +189,22 @@ def recorder_retry_delay(runs, host_key, now=None):
     return max(0, int(delay - elapsed))
 
 
+_LAST_STATUS = {}
+STATUS_HEARTBEAT_SECONDS = 240
+
+
 def update_dashboard_status(username, online, recorder_status, message):
+    signature = (online, recorder_status, message)
+    previous = _LAST_STATUS.get(username)
+    now = time.monotonic()
+    if previous and previous[0] == signature and now - previous[1] < STATUS_HEARTBEAT_SECONDS:
+        return True
     try:
         notify_dashboard(username, online, recorder_status, message)
     except RuntimeError as exc:
         print(f"WARNING: dashboard status update failed: {exc}")
         return False
+    _LAST_STATUS[username] = (signature, now)
     return True
 
 
@@ -344,5 +354,45 @@ def main():
     )
 
 
+def chain_next_run(token, repo, ref):
+    try:
+        request_json(
+            f"{API}/repos/{repo}/actions/workflows/monitor.yml/dispatches",
+            token=token, method="POST", body={"ref": ref},
+        )
+        print("RESULT: next monitor run queued")
+        return True
+    except RuntimeError as exc:
+        print(f"WARNING: could not queue the next monitor run: {exc}")
+        return False
+
+
+def run_loop():
+    budget = int(os.environ.get("MONITOR_LOOP_SECONDS", "0") or 0)
+    if os.environ.get("TARGET_USERNAME", "").strip():
+        budget = 0
+    interval = max(5, int(os.environ.get("MONITOR_INTERVAL_SECONDS", "20") or 20))
+    end = time.monotonic() + budget
+    chained = budget <= 0
+    while True:
+        began = time.monotonic()
+        try:
+            main()
+        except RuntimeError as exc:
+            if budget <= 0:
+                raise
+            print(f"WARNING: monitor pass failed: {exc}")
+        remaining = end - time.monotonic()
+        if not chained and remaining <= 40:
+            chained = chain_next_run(
+                os.environ.get("GITHUB_TOKEN", ""),
+                os.environ.get("GITHUB_REPOSITORY", ""),
+                os.environ.get("GITHUB_REF_NAME", ""),
+            )
+        if remaining <= interval:
+            break
+        time.sleep(max(1.0, interval - (time.monotonic() - began)))
+
+
 if __name__ == "__main__":
-    main()
+    run_loop()

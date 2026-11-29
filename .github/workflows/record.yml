@@ -55,10 +55,12 @@ jobs:
       GITHUB_REPOSITORY: ${{ github.repository }}
       GITHUB_REF_NAME: ${{ github.ref_name }}
       TRACKED: ${{ vars.TRACKED }}
+      REDUCE_VIDEO: ${{ vars.REDUCE_VIDEO || '1' }}
+      RECORD_RELAY: ${{ vars.RECORD_RELAY || '1' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install FFmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+        run: { command -v ffmpeg >/dev/null && ffmpeg -hide_banner -encoders 2>/dev/null | grep libx264 >/dev/null; } || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null; }
       - name: Record and upload verified parts
         env:
           HOST_KEY: ${{ inputs.host_key }}

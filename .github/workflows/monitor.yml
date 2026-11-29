@@ -10,7 +10,7 @@ permissions:
   actions: write
   contents: read
 concurrency:
-  group: livevault-monitor
+  group: livevault-monitor-${{ inputs.target_username || 'all' }}
   cancel-in-progress: false
 jobs:
   monitor:
@@ -23,6 +23,8 @@ jobs:
       QUIET_HOURS_ENABLED: ${{ vars.QUIET_HOURS_ENABLED || 'false' }}
       QUIET_START: ${{ vars.QUIET_START }}
       QUIET_END: ${{ vars.QUIET_END }}
+      MONITOR_LOOP_SECONDS: ${{ vars.MONITOR_LOOP_SECONDS || '0' }}
+      MONITOR_INTERVAL_SECONDS: ${{ vars.MONITOR_INTERVAL_SECONDS || '20' }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       HOST_KEY_SECRET: ${{ secrets.HOST_KEY_SECRET }}
       DASHBOARD_API_URL: ${{ vars.DASHBOARD_API_URL }}

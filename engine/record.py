@@ -16,6 +16,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from monitor import in_quiet_hours
+from relay import Relay, codec_args, input_args, relay_enabled
 
 API = "https://api.github.com"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
@@ -829,11 +830,13 @@ def run_capture(
     with tempfile.TemporaryDirectory(prefix="livevault-") as temp_dir:
         directory = Path(temp_dir)
         remaining = max(1, int(deadline - time.monotonic()))
+        relay_on = relay_enabled()
+        in_args = input_args(relay_on, UA, stream_url)
+        out_codec = codec_args(segment_minutes * 60)
         command = [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
-            "-user_agent", UA, "-rw_timeout", "15000000", "-i", stream_url,
-            "-t", str(remaining), "-c", "copy", "-f", "segment",
-            "-segment_time", str(segment_minutes * 60),
+            *in_args, "-t", str(remaining), *out_codec, "-f", "segment",
+            "-segment_time", str(segment_minutes * 60), "-segment_time_delta", "2",
             "-segment_start_number", str(next_part),
             "-segment_format", "mpegts", "-reset_timestamps", "1",
             str(directory / "part_%03d.ts"),
@@ -844,7 +847,13 @@ def run_capture(
         capture_started = False
         started_wait_deadline = time.monotonic() + 60
         with (directory / "ffmpeg.log").open("w") as log:
-            process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log)
+            process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log,
+                **({"stdin": subprocess.PIPE} if relay_on else {}))
+            relay = None
+            if relay_on:
+                relay_dir = directory / "relay"
+                relay_dir.mkdir(exist_ok=True)
+                relay = Relay(process, stream_url, lambda: resolve_stream(username, relay_dir), UA).start()
             capture_error = None
             try:
                 while process.poll() is None:
@@ -884,6 +893,8 @@ def run_capture(
             except Exception as exc:
                 capture_error = exc
             finally:
+                if relay:
+                    relay.stop()
                 if process.poll() is None:
                     process.send_signal(signal.SIGINT)
                     try:
@@ -946,7 +957,7 @@ def main():
     if not re.fullmatch(r"\d{8}_\d{6}", stamp):
         raise ValueError("Invalid recording start time")
     next_part = int(first_part_text)
-    segment_minutes = int(segment_text)
+    segment_minutes = int(os.environ.get("FORCE_SEGMENT_MINUTES", "15"))
     if next_part < 1 or segment_minutes not in {15, 30, 60}:
         raise ValueError("Part number or segment duration is invalid")
 
