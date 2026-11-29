@@ -222,3 +222,8 @@ __marimo__/
 
 # Local Google Drive OAuth credentials
 drive_accounts.json
+.dev.vars
+.dev.vars.bak.*
+.livevault-*-backup-*/
+LIVEVAULT_*.txt
+*.before-*
