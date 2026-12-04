@@ -1288,11 +1288,11 @@ async function heldStorageStatus(env, held) {
   try {
     const response = await githubRequest(env, "", "GET");
     const repository = await response.json();
-    storage.status = repository.private === true ? "connected" : "error";
+    storage.status = "connected";
     storage.repository_private = repository.private === true;
-    storage.message = repository.private === true
-      ? "GitHub repository is reachable. GitHub does not expose a total release-storage quota."
-      : "GitHub video storage requires a private repository. Make this repository private before storing videos.";
+    storage.message = repository.private === false
+      ? "Repository is public. Videos stay in an unpublished draft release, which GitHub only lists to users with push access. Do not publish the LIVEVAULT held recordings release."
+      : "GitHub repository is reachable. GitHub does not expose a total release-storage quota.";
   } catch (error) {
     storage.status = "error";
     storage.message = error instanceof Error

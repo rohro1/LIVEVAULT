@@ -1119,7 +1119,7 @@ test("GitHub storage status reports tracked use without exposing asset IDs", asy
   }
 });
 
-test("GitHub storage status rejects public repositories", async () => {
+test("GitHub storage status supports public repositories with an unpublished draft", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(
     JSON.stringify({ private: false }),
@@ -1129,9 +1129,10 @@ test("GitHub storage status rejects public repositories", async () => {
   try {
     const response = await listHeldRecordings(createEnvironment(createDatabase()));
     const result = await response.json();
-    assert.equal(result.storage.status, "error");
+    assert.equal(result.storage.status, "connected");
     assert.equal(result.storage.repository_private, false);
-    assert.match(result.storage.message, /requires a private repository/);
+    assert.match(result.storage.message, /unpublished draft release/);
+    assert.match(result.storage.message, /Do not publish/);
   } finally {
     globalThis.fetch = originalFetch;
   }

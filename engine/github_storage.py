@@ -70,9 +70,9 @@ def _api_request(token, repository, path, method="GET", body=None):
 
 def _release(token, repository, create):
     repository_status, repository_info = _api_request(token, repository, "")
-    if repository_status != 200 or repository_info.get("private") is not True:
+    if repository_status != 200 or not isinstance(repository_info, dict):
         raise GitHubStorageError(
-            "LIVEVAULT GitHub storage requires a private repository"
+            "GitHub repository could not be verified for LIVEVAULT video storage"
         )
     path = f"/releases/tags/{RELEASE_TAG}"
     status, release = _api_request(token, repository, path)
@@ -88,8 +88,8 @@ def _release(token, repository, create):
                 "tag_name": RELEASE_TAG,
                 "name": RELEASE_NAME,
                 "body": (
-                    "Private LIVEVAULT video storage. Managed by the dashboard; "
-                    "do not publish this release."
+                    "Unpublished LIVEVAULT video storage. Managed by the dashboard; "
+                    "visible only to users with push access; do not publish."
                 ),
                 "draft": True,
             },
@@ -101,7 +101,7 @@ def _release(token, repository, create):
         or release.get("tag_name") != RELEASE_TAG
     ):
         raise GitHubStorageError(
-            "The LIVEVAULT storage release is not a private draft; refusing to store videos"
+            "The LIVEVAULT storage release is not an unpublished draft; refusing to store videos"
         )
     return release
 

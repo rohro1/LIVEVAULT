@@ -18,16 +18,27 @@ from github_storage import (
 
 
 class GitHubStorageTests(unittest.TestCase):
-    def test_public_repository_is_rejected(self):
+    def test_public_repository_uses_unpublished_draft_release(self):
         with patch(
             "github_storage._api_request",
-            return_value=(200, {"private": False}),
-        ) as request, self.assertRaisesRegex(
-            GitHubStorageError, "requires a private repository"
-        ):
-            _release("token", "owner/repo", create=True)
+            side_effect=[
+                (200, {"private": False}),
+                (404, {}),
+                (201, {
+                    "id": 123,
+                    "tag_name": "livevault-held",
+                    "draft": True,
+                }),
+            ],
+        ) as request:
+            release = _release("token", "owner/repo", create=True)
 
-        request.assert_called_once_with("token", "owner/repo", "")
+        self.assertEqual(release["id"], 123)
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(
+            request.call_args.kwargs["body"]["draft"],
+            True,
+        )
 
     def test_published_release_is_rejected(self):
         with patch(
@@ -41,7 +52,7 @@ class GitHubStorageTests(unittest.TestCase):
                 }),
             ],
         ), self.assertRaisesRegex(
-            GitHubStorageError, "not a private draft"
+            GitHubStorageError, "not an unpublished draft"
         ):
             _release("token", "owner/repo", create=True)
 
