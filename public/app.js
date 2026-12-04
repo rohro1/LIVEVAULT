@@ -316,6 +316,7 @@ function renderRecordings(data) {
     recordingFilterAccount.add(new Option(username, username));
   }
   recordingFilterAccount.value = data.usernames.includes(selectedAccount) ? selectedAccount : "";
+  updatePlayerAccounts(data.usernames);
   recordingFilterDriveAccount.replaceChildren(new Option("All Drives", ""));
   for (const account of data.drive_accounts || []) {
     recordingFilterDriveAccount.add(new Option(account, account));
@@ -1073,6 +1074,229 @@ logoutButton.addEventListener("click", async () => {
     showNotice("Signed out.");
   } catch (error) {
     showNotice(error.message, true);
+  }
+});
+
+// LIVEVAULT:day-player
+const playerForm = document.querySelector("#player-form");
+const playerAccount = document.querySelector("#player-account");
+const playerBasis = document.querySelector("#player-basis");
+const playerDay = document.querySelector("#player-day");
+const playerLoad = document.querySelector("#player-load");
+const playerSummary = document.querySelector("#player-summary");
+const playerVideo = document.querySelector("#player-video");
+const playerSeek = document.querySelector("#player-seek");
+const playerClock = document.querySelector("#player-clock");
+const playerPlaylist = document.querySelector("#player-playlist");
+let playerParts = [];
+let playerIndex = 0;
+let playerPendingSeek = null;
+let playerScrubbing = false;
+let playerDaysRequest = 0;
+
+function formatClock(seconds) {
+  const total = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const hours = String(Math.floor(total / 3600)).padStart(2, "0");
+  const minutes = String(Math.floor((total % 3600) / 60)).padStart(2, "0");
+  return `${hours}:${minutes}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function formatStamp(stamp) {
+  return typeof stamp === "string" && stamp.length === 15
+    ? `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)} ${stamp.slice(9, 11)}:${stamp.slice(11, 13)}:${stamp.slice(13, 15)}`
+    : String(stamp || "");
+}
+
+function playerTotal() {
+  return playerParts.reduce((sum, part) => sum + part.duration, 0);
+}
+
+function playerElapsed() {
+  let elapsed = 0;
+  for (let i = 0; i < playerIndex; i += 1) elapsed += playerParts[i].duration;
+  return elapsed + (Number.isFinite(playerVideo.currentTime) ? playerVideo.currentTime : 0);
+}
+
+function updatePlayerTimeline() {
+  const total = playerTotal();
+  const elapsed = playerElapsed();
+  playerClock.textContent = `${formatClock(elapsed)} / ${total > 0 ? formatClock(total) : "--:--:--"}`;
+  if (!playerScrubbing) {
+    playerSeek.value = total > 0 ? String(Math.min(1000, Math.round((elapsed / total) * 1000))) : "0";
+  }
+}
+
+function highlightPlayerPart() {
+  for (const button of playerPlaylist.querySelectorAll("button[data-index]")) {
+    button.classList.toggle("active", Number(button.dataset.index) === playerIndex);
+  }
+}
+
+function renderPlayerPlaylist() {
+  playerPlaylist.replaceChildren();
+  let lastSession = null;
+  playerParts.forEach((part, index) => {
+    if (part.session !== lastSession) {
+      lastSession = part.session;
+      const heading = document.createElement("li");
+      heading.className = "player-session";
+      heading.textContent = part.session ? `Live started ${formatStamp(part.session)} ET` : "Recording";
+      playerPlaylist.append(heading);
+    }
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "player-part secondary";
+    button.dataset.index = String(index);
+    button.textContent = `Part ${String(part.part).padStart(3, "0")} · ${formatDuration(part.duration)} · ${formatBytes(part.size)}`;
+    item.append(button);
+    playerPlaylist.append(item);
+  });
+  highlightPlayerPart();
+}
+
+function playPart(index, offset = 0, autoplay = true) {
+  playerIndex = index;
+  playerPendingSeek = offset > 0 ? offset : null;
+  playerVideo.src = playerParts[index].src;
+  playerVideo.load();
+  highlightPlayerPart();
+  if (autoplay) playerVideo.play().catch(() => {});
+}
+
+// items: [{ src, session, part_number, filename, file_size, duration_seconds }]
+function startPlaylist(items, title) {
+  playerParts = items.map((item) => ({
+    src: item.src,
+    session: item.session,
+    part: item.part_number,
+    filename: item.filename,
+    size: item.file_size,
+    duration: Number(item.duration_seconds) > 0 ? Number(item.duration_seconds) : 0,
+  }));
+  playerIndex = 0;
+  playerPendingSeek = null;
+  renderPlayerPlaylist();
+  if (!playerParts.length) {
+    playerVideo.pause();
+    playerVideo.removeAttribute("src");
+    playerVideo.load();
+    playerSummary.textContent = "No recordings found for that day.";
+    updatePlayerTimeline();
+    return;
+  }
+  const total = playerTotal();
+  const lives = new Set(playerParts.map((part) => part.session)).size;
+  playerSummary.textContent =
+    `${title}: ${playerParts.length} part(s) from ${lives} live(s)` +
+    `${total > 0 ? `, ${formatDuration(total)} total` : ""}. Playing continuously.`;
+  playPart(0, 0, true);
+  document.querySelector("#player-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function loadPlayerDays() {
+  const account = playerAccount.value;
+  if (!account) {
+    playerDay.replaceChildren();
+    playerLoad.disabled = true;
+    return;
+  }
+  const requestId = ++playerDaysRequest;
+  try {
+    const data = await api(`/api/play/days?${new URLSearchParams({ account, basis: playerBasis.value })}`);
+    if (requestId !== playerDaysRequest) return;
+    const previous = playerDay.value;
+    playerDay.replaceChildren();
+    for (const day of data.days) {
+      const lives = `${day.sessions} live${day.sessions === 1 ? "" : "s"}`;
+      playerDay.add(new Option(`${day.date} · ${lives} · ${formatDuration(day.total_seconds)}`, day.date));
+    }
+    if (data.days.some((day) => day.date === previous)) playerDay.value = previous;
+    playerLoad.disabled = !data.days.length;
+  } catch (error) {
+    showNotice(error.message, true);
+  }
+}
+
+function updatePlayerAccounts(usernames) {
+  const previous = playerAccount.value;
+  playerAccount.replaceChildren();
+  for (const username of usernames) playerAccount.add(new Option(username, username));
+  if (usernames.includes(previous)) playerAccount.value = previous;
+  if (playerAccount.value !== previous || !playerDay.options.length) loadPlayerDays();
+}
+
+playerAccount.addEventListener("change", loadPlayerDays);
+playerBasis.addEventListener("change", loadPlayerDays);
+
+playerForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!playerAccount.value || !playerDay.value) return;
+  playerLoad.disabled = true;
+  try {
+    const params = new URLSearchParams({
+      account: playerAccount.value,
+      date: playerDay.value,
+      basis: playerBasis.value,
+    });
+    const data = await api(`/api/play/day?${params}`);
+    startPlaylist(data.parts, `${data.account} · ${data.date}`);
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    playerLoad.disabled = !playerDay.options.length;
+  }
+});
+
+playerPlaylist.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-index]");
+  if (button) playPart(Number(button.dataset.index), 0, true);
+});
+
+playerVideo.addEventListener("loadedmetadata", () => {
+  const part = playerParts[playerIndex];
+  if (part && part.duration <= 0 && Number.isFinite(playerVideo.duration)) {
+    part.duration = playerVideo.duration;
+  }
+  if (playerPendingSeek !== null) {
+    playerVideo.currentTime = Math.min(playerPendingSeek, playerVideo.duration || playerPendingSeek);
+    playerPendingSeek = null;
+  }
+  updatePlayerTimeline();
+});
+playerVideo.addEventListener("timeupdate", updatePlayerTimeline);
+playerVideo.addEventListener("ended", () => {
+  if (playerIndex + 1 < playerParts.length) playPart(playerIndex + 1, 0, true);
+});
+playerVideo.addEventListener("error", () => {
+  if (!playerParts[playerIndex]) return;
+  showNotice(
+    `Playback failed for part ${String(playerParts[playerIndex].part).padStart(3, "0")}. ` +
+    "Check that the Drive playback secrets are set on Cloudflare Pages.",
+    true,
+  );
+});
+
+playerSeek.addEventListener("input", () => {
+  playerScrubbing = true;
+  const total = playerTotal();
+  playerClock.textContent =
+    `${formatClock((total * Number(playerSeek.value)) / 1000)} / ${total > 0 ? formatClock(total) : "--:--:--"}`;
+});
+playerSeek.addEventListener("change", () => {
+  playerScrubbing = false;
+  const total = playerTotal();
+  if (!playerParts.length || total <= 0) return;
+  let target = (total * Number(playerSeek.value)) / 1000;
+  for (let i = 0; i < playerParts.length; i += 1) {
+    const length = playerParts[i].duration;
+    if (target < length || i === playerParts.length - 1) {
+      const offset = Math.max(0, Math.min(target, length || target));
+      if (i === playerIndex) playerVideo.currentTime = offset;
+      else playPart(i, offset, !playerVideo.paused);
+      return;
+    }
+    target -= length;
   }
 });
 

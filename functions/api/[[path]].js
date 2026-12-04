@@ -1062,6 +1062,168 @@ async function relayLive(request, env, rawUsername) {
   });
 }
 
+// LIVEVAULT:day-player
+let driveTokenCache = { value: "", expiresAt: 0 };
+
+async function driveAccessToken(env) {
+  if (driveTokenCache.value && Date.now() < driveTokenCache.expiresAt - 60_000) {
+    return driveTokenCache.value;
+  }
+  if (!env.DRIVE_CLIENT_ID || !env.DRIVE_CLIENT_SECRET || !env.DRIVE_REFRESH_TOKEN) {
+    throw new HttpError(
+      503,
+      "Drive playback is not configured; add DRIVE_CLIENT_ID, DRIVE_CLIENT_SECRET and DRIVE_REFRESH_TOKEN as Cloudflare Pages secrets",
+    );
+  }
+  const response = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: env.DRIVE_CLIENT_ID,
+      client_secret: env.DRIVE_CLIENT_SECRET,
+      refresh_token: env.DRIVE_REFRESH_TOKEN,
+      grant_type: "refresh_token",
+    }),
+  });
+  if (!response.ok) throw new HttpError(502, `Google OAuth refresh failed (HTTP ${response.status})`);
+  const data = await response.json();
+  if (!data.access_token) throw new HttpError(502, "Google OAuth response had no access token");
+  driveTokenCache = {
+    value: data.access_token,
+    expiresAt: Date.now() + Number(data.expires_in || 3600) * 1000,
+  };
+  return driveTokenCache.value;
+}
+
+async function streamRecording(request, env, driveId) {
+  const recording = await env.DB.prepare(
+    "SELECT drive_id FROM recordings WHERE drive_id = ?",
+  ).bind(driveId).first();
+  if (!recording) throw new HttpError(404, "Recording was not found");
+  const accessToken = await driveAccessToken(env);
+  const upstreamHeaders = { Authorization: `Bearer ${accessToken}`, "Accept-Encoding": "identity" };
+  const range = request.headers.get("Range");
+  if (range && /^bytes=\d*-\d*$/.test(range)) upstreamHeaders.Range = range;
+  const upstream = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?alt=media&supportsAllDrives=true`,
+    { headers: upstreamHeaders },
+  );
+  if (upstream.status === 401) driveTokenCache = { value: "", expiresAt: 0 };
+  if (![200, 206, 416].includes(upstream.status)) {
+    throw new HttpError(502, `Google Drive playback failed (HTTP ${upstream.status})`);
+  }
+  const headers = new Headers({
+    "Content-Type": "video/mp4",
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "private, max-age=300",
+  });
+  for (const name of ["Content-Length", "Content-Range"]) {
+    const value = upstream.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  return new Response(request.method === "HEAD" ? null : upstream.body, {
+    status: upstream.status,
+    headers,
+  });
+}
+
+function newYorkDateOf(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/New_York",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(date).map(({ type, value: part }) => [type, part]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+function startedDateOf(stamp) {
+  return /^\d{8}_\d{6}$/.test(stamp)
+    ? `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}`
+    : null;
+}
+
+function playBasis(searchParams) {
+  const basis = searchParams.get("basis") || "started";
+  if (basis !== "started" && basis !== "uploaded") {
+    throw new HttpError(400, "Day grouping must be started or uploaded");
+  }
+  return basis;
+}
+
+async function playDays(env, searchParams) {
+  const account = trackedUsername(searchParams.get("account") || "");
+  const basis = playBasis(searchParams);
+  const rows = await env.DB.prepare(
+    `SELECT started_at, created_at, duration_seconds FROM recordings
+     WHERE username = ? ORDER BY created_at DESC LIMIT 5000`,
+  ).bind(account).all();
+  const days = new Map();
+  for (const row of rows.results || []) {
+    const date = basis === "uploaded" ? newYorkDateOf(row.created_at) : startedDateOf(row.started_at);
+    if (!date) continue;
+    const day = days.get(date) || { date, parts: 0, total_seconds: 0, starts: new Set() };
+    day.parts += 1;
+    day.total_seconds += Number(row.duration_seconds) > 0 ? Number(row.duration_seconds) : 0;
+    day.starts.add(row.started_at);
+    days.set(date, day);
+  }
+  return json({
+    days: [...days.values()]
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 366)
+      .map((day) => ({
+        date: day.date,
+        parts: day.parts,
+        sessions: day.starts.size,
+        total_seconds: day.total_seconds,
+      })),
+  });
+}
+
+async function playDay(env, searchParams) {
+  const account = trackedUsername(searchParams.get("account") || "");
+  const date = searchParams.get("date") || "";
+  if (!validDate(date)) throw new HttpError(400, "Day is invalid");
+  const basis = playBasis(searchParams);
+  let where = "username = ? AND substr(started_at, 1, 8) = ?";
+  let bindings = [account, date.replaceAll("-", "")];
+  if (basis === "uploaded") {
+    const next = new Date(Date.parse(`${date}T00:00:00.000Z`) + 86_400_000)
+      .toISOString().slice(0, 10);
+    where = "username = ? AND created_at >= ? AND created_at < ?";
+    bindings = [account, newYorkDateBoundary(date), newYorkDateBoundary(next)];
+  }
+  const rows = await env.DB.prepare(
+    `SELECT drive_id, started_at, part_number, filename, file_size, duration_seconds, created_at
+     FROM recordings WHERE ${where}
+     ORDER BY started_at ASC, part_number ASC, created_at ASC LIMIT 1000`,
+  ).bind(...bindings).all();
+  const parts = (rows.results || []).map((row) => ({
+    src: `/api/stream/${encodeURIComponent(row.drive_id)}`,
+    session: row.started_at,
+    part_number: row.part_number,
+    filename: row.filename,
+    file_size: row.file_size,
+    duration_seconds: row.duration_seconds,
+    created_at: row.created_at,
+  }));
+  return json({
+    account,
+    date,
+    basis,
+    total_seconds: parts.reduce(
+      (sum, part) => sum + (Number(part.duration_seconds) > 0 ? Number(part.duration_seconds) : 0),
+      0,
+    ),
+    parts,
+  });
+}
+
 async function handle(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -1237,6 +1399,16 @@ async function handle(request, env) {
     throw new HttpError(401, "Please log in");
   }
 
+  const streamMatch = path.match(/^\/api\/stream\/([A-Za-z0-9_-]{10,200})$/);
+  if (streamMatch && (request.method === "GET" || request.method === "HEAD")) {
+    return streamRecording(request, env, streamMatch[1]);
+  }
+  if (path === "/api/play/days" && request.method === "GET") {
+    return playDays(env, url.searchParams);
+  }
+  if (path === "/api/play/day" && request.method === "GET") {
+    return playDay(env, url.searchParams);
+  }
   if (path === "/api/diagnostics" && request.method === "GET") {
     return diagnostics(env);
   }

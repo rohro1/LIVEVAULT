@@ -100,7 +100,39 @@
           </div>
         </section>
 
-        <section class="panel">
+                <section class="panel" id="player-panel">
+          <div class="section-title">
+            <div>
+              <h2>Day player</h2>
+              <p>Choose an account and a day. Every live from that day plays back-to-back, in order, as one continuous recording.</p>
+            </div>
+          </div>
+          <form id="player-form" class="player-controls">
+            <label>Account
+              <select id="player-account"></select>
+            </label>
+            <label>Group days by
+              <select id="player-basis">
+                <option value="started">Live start time</option>
+                <option value="uploaded">Upload time</option>
+              </select>
+            </label>
+            <label>Day
+              <select id="player-day"></select>
+            </label>
+            <button id="player-load" type="submit" disabled>Play whole day</button>
+          </form>
+          <p id="player-summary" class="player-summary" role="status"></p>
+          <video id="player-video" controls playsinline preload="metadata"></video>
+          <div class="player-timeline">
+            <label class="sr-only" for="player-seek">Seek across the whole day</label>
+            <input id="player-seek" type="range" min="0" max="1000" value="0" step="1">
+            <output id="player-clock">00:00:00 / --:--:--</output>
+          </div>
+          <ol id="player-playlist" class="player-playlist"></ol>
+        </section>
+
+<section class="panel">
           <div class="section-title">
             <div>
               <h2>Recordings</h2>
