@@ -12,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 from record import (
     APIError,
     CaptureStartupError,
-    DriveStorageFullError,
     GitHubStorageError,
     account_key,
     api_request,
@@ -198,7 +197,7 @@ class RecorderTests(unittest.TestCase):
         drive_upload.assert_not_called()
         notify_dashboard.assert_not_called()
 
-    def test_github_upload_failure_falls_back_to_drive(self):
+    def test_github_upload_failure_does_not_fall_back_to_drive(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             directory = Path(temp_dir)
             segment = directory / "part_001.ts"
@@ -208,67 +207,19 @@ class RecorderTests(unittest.TestCase):
                 Path(command[-1]).write_bytes(b"mp4 data")
                 return Mock(returncode=0)
 
-            verified = {
-                "id": "drive-id",
-                "size": "8",
-                "webViewLink": "https://drive.google.com/file/d/drive-id/view",
-            }
             with patch("record.subprocess.run", side_effect=convert_segment), patch(
                 "record.probe_duration", return_value=30
             ), patch(
                 "record.held_upload",
                 side_effect=GitHubStorageError("GitHub release is unavailable"),
-            ), patch("record.drive_upload", return_value=verified) as drive_upload, patch(
-                "record.notify_dashboard"
-            ) as notify:
-                next_part = upload_segments(
-                    directory, "alice", "room", "20261108_120000", 1, True
-                )
-            segment_exists = segment.exists()
-
-        self.assertEqual(next_part, 2)
-        drive_upload.assert_called_once_with(
-            Path(temp_dir) / "part_001.mp4",
-            "alice_room_20261108_120000_part001.mp4",
-            "alice",
-            "20261108_120000",
-        )
-        notify.assert_called_once_with(
-            "alice",
-            "room",
-            "20261108_120000",
-            1,
-            "alice_room_20261108_120000_part001.mp4",
-            30,
-            verified,
-        )
-        self.assertFalse(segment_exists)
-
-    def test_both_storage_failures_report_the_primary_and_fallback_errors(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            directory = Path(temp_dir)
-            segment = directory / "part_001.ts"
-            segment.write_bytes(b"stream data")
-
-            def convert_segment(command, **_kwargs):
-                Path(command[-1]).write_bytes(b"mp4 data")
-                return Mock(returncode=0)
-
-            with patch("record.subprocess.run", side_effect=convert_segment), patch(
-                "record.probe_duration", return_value=30
-            ), patch(
-                "record.held_upload",
-                side_effect=GitHubStorageError("GitHub is unavailable"),
-            ), patch(
-                "record.drive_upload",
-                side_effect=DriveStorageFullError("Drive is full"),
-            ), self.assertRaisesRegex(
-                RuntimeError,
-                "GitHub upload failed.*Drive is full",
+            ), patch("record.drive_upload") as drive_upload, self.assertRaisesRegex(
+                RuntimeError, "part 001: GitHub release is unavailable"
             ):
                 upload_segments(directory, "alice", "room", "20261108_120000", 1, True)
+            segment_exists = segment.exists()
 
-            self.assertTrue(segment.exists())
+        drive_upload.assert_not_called()
+        self.assertTrue(segment_exists)
 
     def test_drive_chunk_retries_a_transient_gateway_error(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -446,29 +397,27 @@ class RecorderTests(unittest.TestCase):
             second = directory / "part_002.ts"
             first.write_bytes(b"first")
             second.write_bytes(b"second")
-            upload_results = [
-                RuntimeError("Google Drive upload returned HTTP 502"),
-                {
-                    "id": "drive-id",
-                    "size": "8",
-                    "webViewLink": "https://drive.google.com/file/d/drive-id/view",
-                },
-            ]
-
             def convert_segment(command, **_kwargs):
                 Path(command[-1]).write_bytes(b"mp4 data")
                 return Mock(returncode=0)
 
             with patch("record.subprocess.run", side_effect=convert_segment), patch(
                 "record.probe_duration", return_value=30
-            ), patch("record.drive_upload", side_effect=upload_results) as drive_upload, patch(
-                "record.notify_dashboard"
-            ), self.assertRaisesRegex(RuntimeError, "part 001.*HTTP 502"):
+            ), patch(
+                "record.held_upload",
+                side_effect=[
+                    RuntimeError("GitHub upload returned HTTP 502"),
+                    "held_" + "a" * 24,
+                ],
+            ) as held_upload, patch("record.drive_upload") as drive_upload, self.assertRaisesRegex(
+                RuntimeError, "part 001.*HTTP 502"
+            ):
                 upload_segments(directory, "alice", "room", "20261108_120000", 1, True)
             first_exists = first.exists()
             second_exists = second.exists()
 
-        self.assertEqual(drive_upload.call_count, 2)
+        self.assertEqual(held_upload.call_count, 2)
+        drive_upload.assert_not_called()
         self.assertTrue(first_exists)
         self.assertFalse(second_exists)
 

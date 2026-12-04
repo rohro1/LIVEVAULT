@@ -69,11 +69,61 @@
           <ol id="activity" class="activity-list"></ol>
         </section>
 
+        <section class="panel" id="held-panel">
+          <div class="section-title">
+            <div>
+              <h2>GitHub video library</h2>
+              <p>New recordings upload to GitHub only. Copy or move videos to Drive here whenever you choose.</p>
+            </div>
+            <div class="row-actions">
+              <button id="held-copy-all" class="secondary" type="button" disabled>Copy all to Drive</button>
+              <button id="held-move-all" class="secondary" type="button" disabled>Move all to Drive</button>
+              <button id="held-refresh" class="secondary" type="button">Refresh</button>
+            </div>
+          </div>
+          <div class="github-storage-card" id="github-storage-card" data-status="checking">
+            <div class="github-storage-heading">
+              <strong>GitHub storage</strong>
+              <span id="github-storage-status" class="status-pill">Checking</span>
+            </div>
+            <div class="github-storage-track" role="progressbar"
+                 aria-label="Largest GitHub video compared with the per-file limit"
+                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="github-storage-fill"></div>
+            </div>
+            <div class="github-storage-stats">
+              <span id="github-storage-used">Checking stored videos…</span>
+              <span id="github-storage-largest"></span>
+            </div>
+            <p id="github-storage-detail" class="storage-updated">
+              GitHub does not report a total release-storage quota. The bar shows the largest video
+              against GitHub’s per-file limit.
+            </p>
+          </div>
+          <p id="held-summary" class="player-summary" role="status"></p>
+          <div class="table-wrap">
+            <table class="held-table">
+              <thead>
+                <tr>
+                  <th>Account</th>
+                  <th>Started (New York)</th>
+                  <th>Part</th>
+                  <th>Size</th>
+                  <th>Duration</th>
+                  <th>Stored (New York)</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="held-body"></tbody>
+            </table>
+          </div>
+        </section>
+
         <section class="panel storage-panel" id="storage-panel" data-level="unknown">
           <div class="section-title">
             <div>
               <h2>Drive storage</h2>
-              <p>The Google Drive currently receiving your recordings.</p>
+              <p>Drive copies you have chosen to keep or move here. New recordings go to GitHub.</p>
             </div>
             <span id="storage-level-badge" class="storage-badge">Checking</span>
           </div>
@@ -246,56 +296,6 @@
                 <button class="secondary" data-page-action="last" type="button">Last</button>
               </nav>
             </div>
-          </div>
-        </section>
-
-        <section class="panel" id="held-panel">
-          <div class="section-title">
-            <div>
-              <h2>GitHub video library</h2>
-              <p>New parts upload to GitHub first; failed uploads fall back to Drive. Select a part to copy or move it to Drive.</p>
-            </div>
-            <div class="row-actions">
-              <button id="held-copy-all" class="secondary" type="button" disabled>Copy all to Drive</button>
-              <button id="held-move-all" class="secondary" type="button" disabled>Move all to Drive</button>
-              <button id="held-refresh" class="secondary" type="button">Refresh</button>
-            </div>
-          </div>
-          <div class="github-storage-card" id="github-storage-card" data-status="checking">
-            <div class="github-storage-heading">
-              <strong>GitHub storage</strong>
-              <span id="github-storage-status" class="status-pill">Checking</span>
-            </div>
-            <div class="github-storage-track" role="progressbar"
-                 aria-label="Largest GitHub video compared with the per-file limit"
-                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-              <div id="github-storage-fill"></div>
-            </div>
-            <div class="github-storage-stats">
-              <span id="github-storage-used">Checking stored videos…</span>
-              <span id="github-storage-largest"></span>
-            </div>
-            <p id="github-storage-detail" class="storage-updated">
-              GitHub does not report a total release-storage quota. The bar shows the largest video
-              against GitHub’s per-file limit.
-            </p>
-          </div>
-          <p id="held-summary" class="player-summary" role="status"></p>
-          <div class="table-wrap">
-            <table class="held-table">
-              <thead>
-                <tr>
-                  <th>Account</th>
-                  <th>Started (New York)</th>
-                  <th>Part</th>
-                  <th>Size</th>
-                  <th>Duration</th>
-                  <th>Stored (New York)</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody id="held-body"></tbody>
-            </table>
           </div>
         </section>
 

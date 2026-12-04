@@ -80,7 +80,8 @@ def main():
                 print("RESULT: empty-stream diagnostics: " +
                       json.dumps(describe_response(d), sort_keys=True))
                 last_error = (
-                    "TikTok status is inconclusive and contains no usable stream URL"
+                    "TikTok reports this account as live, but did not provide playback "
+                    "metadata accessible to this request"
                 )
                 if attempt < STREAM_ATTEMPTS:
                     print(
@@ -107,8 +108,8 @@ def main():
             print("RESULT: empty-stream diagnostics: " +
                   json.dumps(describe_response(d), sort_keys=True))
             last_error = (
-                "TikTok reports this account as live but its API response "
-                "contains no usable streamData/hevcStreamData URL"
+                "TikTok reports this account as live, but did not provide playback "
+                "URLs accessible to this request"
             )
         except urllib.error.HTTPError as exc:
             last_error = f"TikTok stream request returned HTTP {exc.code}"

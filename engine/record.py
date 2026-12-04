@@ -929,34 +929,16 @@ def upload_segments(directory, username, room_id, stamp, next_part, finalized):
             if result.returncode != 0:
                 print(f"RESULT: salvaging playable partial MP4 for part {part:03d}")
             filename = f"{username}_{room_id}_{stamp}_part{part:03d}.mp4"
-            try:
-                held_upload(
-                    mp4,
-                    filename,
-                    username,
-                    room_id,
-                    stamp,
-                    part,
-                    duration_seconds,
-                )
-            except GitHubStorageError as github_error:
-                print(
-                    f"WARNING: GitHub upload failed for part {part:03d}; "
-                    f"falling back to Google Drive: {github_error}"
-                )
-                try:
-                    verified = drive_upload(mp4, filename, username, stamp)
-                    notify_dashboard(
-                        username, room_id, stamp, part, filename, duration_seconds, verified
-                    )
-                except (OSError, RuntimeError, ValueError) as drive_error:
-                    raise RuntimeError(
-                        f"GitHub upload failed ({github_error}); "
-                        f"Google Drive fallback failed ({drive_error})"
-                    ) from drive_error
-                print(f"RESULT: part {part:03d} uploaded to Google Drive fallback")
-            else:
-                print(f"RESULT: part {part:03d} uploaded to GitHub storage")
+            held_upload(
+                mp4,
+                filename,
+                username,
+                room_id,
+                stamp,
+                part,
+                duration_seconds,
+            )
+            print(f"RESULT: part {part:03d} uploaded to GitHub storage")
             mp4.unlink()
             segment.unlink()
             next_part = max(next_part, part + 1)

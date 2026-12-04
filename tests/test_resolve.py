@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 import urllib.error
 from pathlib import Path
 from unittest.mock import patch
@@ -93,6 +94,7 @@ class ResolveTests(unittest.TestCase):
 
     def test_retries_all_attempts_when_stream_options_never_arrive(self):
         with tempfile.TemporaryDirectory() as temp_dir:
+            output = io.StringIO()
             with patch.object(
                 sys,
                 "argv",
@@ -103,11 +105,16 @@ class ResolveTests(unittest.TestCase):
             ) as get_json, patch("resolve.time.sleep") as sleep, patch.dict(
                 "os.environ", {"QUALITY": "compat"}
             ), self.assertRaises(SystemExit) as exit_error:
-                resolve.main()
+                with redirect_stdout(output):
+                    resolve.main()
 
             self.assertEqual(exit_error.exception.code, 3)
             self.assertEqual(get_json.call_count, resolve.STREAM_ATTEMPTS)
             self.assertEqual(sleep.call_count, resolve.STREAM_ATTEMPTS - 1)
+            self.assertIn(
+                "did not provide playback metadata accessible to this request",
+                output.getvalue(),
+            )
 
 
 if __name__ == "__main__":

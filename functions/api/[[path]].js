@@ -938,7 +938,8 @@ async function liveStreamUrl(username, requestedQuality = "auto") {
   }
 
   // mpegts.js supports H.264 and HEVC FLV; prefer the broadly supported H.264.
-  const choices = liveStreamOptions(data.liveRoom).filter(
+  const options = liveStreamOptions(data.liveRoom);
+  const choices = options.filter(
     option =>
       option.fmt === "flv" &&
       typeof option.url === "string" &&
@@ -948,7 +949,9 @@ async function liveStreamUrl(username, requestedQuality = "auto") {
   if (!choices.length) {
     throw new HttpError(
       404,
-      "TikTok did not provide an H.264 or HEVC FLV stream for this player"
+      options.some(option => option.fmt === "hls")
+        ? "TikTok provided HLS only. The dashboard preview requires FLV, but the recorder can capture HLS."
+        : "TikTok did not provide a playable stream URL to this request"
     );
   }
 
