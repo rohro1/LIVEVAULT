@@ -1092,15 +1092,49 @@ function playBasis(searchParams) {
   return basis;
 }
 
+async function playlistParts(env, account) {
+  await ensureHeldTable(env);
+  const [driveRows, heldRows] = await Promise.all([
+    env.DB.prepare(
+      `SELECT room_id, started_at, part_number, filename, file_size, duration_seconds,
+              created_at, drive_id
+       FROM recordings WHERE username = ?
+       ORDER BY created_at DESC LIMIT 5000`,
+    ).bind(account).all(),
+    env.DB.prepare(
+      `SELECT id, room_id, started_at, part_number, filename, file_size, duration_seconds,
+              created_at
+       FROM held_recordings WHERE username = ?
+       ORDER BY created_at DESC LIMIT 5000`,
+    ).bind(account).all(),
+  ]);
+  const byPart = new Map();
+  const add = (row, storage) => {
+    const key = `${row.room_id}\u001f${row.started_at}\u001f${row.part_number}`;
+    const current = byPart.get(key);
+    if (
+      !current ||
+      (storage === "github" && current.storage !== "github") ||
+      (storage === current.storage && String(row.created_at) > String(current.created_at))
+    ) {
+      byPart.set(key, { ...row, storage });
+    }
+  };
+  for (const row of driveRows.results || []) add(row, "drive");
+  for (const row of heldRows.results || []) add(row, "github");
+  return [...byPart.values()].sort(
+    (a, b) => a.started_at.localeCompare(b.started_at) ||
+      a.part_number - b.part_number ||
+      a.room_id.localeCompare(b.room_id),
+  );
+}
+
 async function playDays(env, searchParams) {
   const account = trackedUsername(searchParams.get("account") || "");
   const basis = playBasis(searchParams);
-  const rows = await env.DB.prepare(
-    `SELECT started_at, created_at, duration_seconds FROM recordings
-     WHERE username = ? ORDER BY created_at DESC LIMIT 5000`,
-  ).bind(account).all();
+  const rows = await playlistParts(env, account);
   const days = new Map();
-  for (const row of rows.results || []) {
+  for (const row of rows) {
     const date = basis === "uploaded" ? newYorkDateOf(row.created_at) : startedDateOf(row.started_at);
     if (!date) continue;
     const day = days.get(date) || { date, parts: 0, total_seconds: 0, starts: new Set() };
@@ -1127,27 +1161,23 @@ async function playDay(env, searchParams) {
   const date = searchParams.get("date") || "";
   if (!validDate(date)) throw new HttpError(400, "Day is invalid");
   const basis = playBasis(searchParams);
-  let where = "username = ? AND substr(started_at, 1, 8) = ?";
-  let bindings = [account, date.replaceAll("-", "")];
-  if (basis === "uploaded") {
-    const next = new Date(Date.parse(`${date}T00:00:00.000Z`) + 86_400_000)
-      .toISOString().slice(0, 10);
-    where = "username = ? AND created_at >= ? AND created_at < ?";
-    bindings = [account, newYorkDateBoundary(date), newYorkDateBoundary(next)];
-  }
-  const rows = await env.DB.prepare(
-    `SELECT drive_id, started_at, part_number, filename, file_size, duration_seconds, created_at
-     FROM recordings WHERE ${where}
-     ORDER BY started_at ASC, part_number ASC, created_at ASC LIMIT 1000`,
-  ).bind(...bindings).all();
-  const parts = (rows.results || []).map((row) => ({
-    src: `/api/stream/${encodeURIComponent(row.drive_id)}`,
+  const rows = await playlistParts(env, account);
+  const parts = rows.filter((row) => {
+    const itemDate = basis === "uploaded"
+      ? newYorkDateOf(row.created_at)
+      : startedDateOf(row.started_at);
+    return itemDate === date;
+  }).map((row) => ({
+    src: row.storage === "github"
+      ? `/api/held/${encodeURIComponent(row.id)}/stream`
+      : `/api/stream/${encodeURIComponent(row.drive_id)}`,
     session: row.started_at,
     part_number: row.part_number,
     filename: row.filename,
     file_size: row.file_size,
     duration_seconds: row.duration_seconds,
     created_at: row.created_at,
+    storage: row.storage,
   }));
   return json({
     account,
@@ -1299,7 +1329,7 @@ async function internalHeldRoute(request, env, path) {
       held.id, String(held.asset_id), held.username, held.room_id, held.started_at,
       held.part_number, held.filename, held.file_size, held.duration_seconds, held.reason,
     ).run();
-    await addActivity(env, held.username, `Drive storage full; held ${held.filename} in GitHub storage`);
+    await addActivity(env, held.username, `Stored ${held.filename} in GitHub storage`);
     return json({ ok: true }, 201);
   }
   const match = path.match(/^\/api\/internal\/held\/(held_[0-9a-f]{24})$/);
@@ -1313,36 +1343,78 @@ async function internalHeldRoute(request, env, path) {
 
 async function streamHeld(request, env, id) {
   const row = await env.DB.prepare(
-    "SELECT object_key FROM held_recordings WHERE id = ?",
+    `SELECT object_key, username, room_id, started_at, part_number
+     FROM held_recordings WHERE id = ?`,
   ).bind(id).first();
   if (!row) throw new HttpError(404, "Held recording was not found");
   if (!env.GITHUB_PAT || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(env.GITHUB_REPOSITORY || "")) {
     throw new HttpError(503, "GitHub integration is not configured");
   }
-  const first = await fetch(
-    `https://api.github.com/repos/${env.GITHUB_REPOSITORY}/releases/assets/${encodeURIComponent(row.object_key)}`,
-    {
-      redirect: "manual",
-      headers: {
-        Authorization: `Bearer ${env.GITHUB_PAT}`,
-        Accept: "application/octet-stream",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "LIVEVAULT-dashboard",
+  const driveFallback = async () => {
+    const copy = await env.DB.prepare(
+      `SELECT drive_id FROM recordings
+       WHERE username = ? AND room_id = ? AND started_at = ? AND part_number = ?
+       ORDER BY created_at DESC LIMIT 1`,
+    ).bind(row.username, row.room_id, row.started_at, row.part_number).first();
+    return copy ? streamRecording(request, env, copy.drive_id) : null;
+  };
+  let first;
+  try {
+    first = await fetch(
+      `https://api.github.com/repos/${env.GITHUB_REPOSITORY}/releases/assets/${encodeURIComponent(row.object_key)}`,
+      {
+        redirect: "manual",
+        headers: {
+          Authorization: `Bearer ${env.GITHUB_PAT}`,
+          Accept: "application/octet-stream",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "LIVEVAULT-dashboard",
+        },
       },
-    },
-  );
+    );
+  } catch {
+    const fallback = await driveFallback();
+    if (fallback) return fallback;
+    throw new HttpError(502, "GitHub playback failed and no Google Drive copy is available");
+  }
   const location = first.headers.get("Location");
   if (![301, 302, 303, 307, 308].includes(first.status) || !location) {
+    const fallback = await driveFallback();
+    if (fallback) return fallback;
     throw new HttpError(
       502,
       `GitHub could not provide the held file (HTTP ${first.status}). The GITHUB_PAT needs the "Contents: Read" permission to play held recordings.`,
     );
   }
+  let signedUrl;
+  try {
+    signedUrl = new URL(location);
+  } catch {
+    signedUrl = null;
+  }
+  if (
+    signedUrl?.protocol !== "https:" ||
+    !["release-assets.githubusercontent.com", "objects.githubusercontent.com"]
+      .includes(signedUrl.hostname)
+  ) {
+    const fallback = await driveFallback();
+    if (fallback) return fallback;
+    throw new HttpError(502, "GitHub returned an invalid video download URL");
+  }
   const range = request.headers.get("Range");
-  const upstream = await fetch(location, {
-    headers: range && /^bytes=\d*-\d*$/.test(range) ? { Range: range } : {},
-  });
+  let upstream;
+  try {
+    upstream = await fetch(signedUrl, {
+      headers: range && /^bytes=\d*-\d*$/.test(range) ? { Range: range } : {},
+    });
+  } catch {
+    const fallback = await driveFallback();
+    if (fallback) return fallback;
+    throw new HttpError(502, "GitHub download failed and no Google Drive copy is available");
+  }
   if (![200, 206, 416].includes(upstream.status)) {
+    const fallback = await driveFallback();
+    if (fallback) return fallback;
     throw new HttpError(502, `GitHub download failed (HTTP ${upstream.status})`);
   }
   const headers = new Headers({
@@ -1786,6 +1858,7 @@ async function handle(request, env) {
     return json({ ok: true });
   }
   if (path === "/api/recordings" && request.method === "GET") {
+    await ensureHeldTable(env);
     const filters = recordingFilters(new URL(request.url).searchParams);
     const [totalResult, missingDurations, usernamesResult, driveAccountsResult] = await Promise.all([
       env.DB.prepare(
@@ -1795,7 +1868,11 @@ async function handle(request, env) {
         "SELECT COUNT(*) AS count FROM recordings WHERE duration_seconds IS NULL OR duration_seconds <= 0",
       ).first(),
       env.DB.prepare(
-        "SELECT DISTINCT username FROM recordings ORDER BY username COLLATE NOCASE",
+        `SELECT username FROM (
+           SELECT username FROM recordings
+           UNION
+           SELECT username FROM held_recordings
+         ) ORDER BY username COLLATE NOCASE`,
       ).all(),
       env.DB.prepare(
         "SELECT DISTINCT drive_account FROM recordings ORDER BY drive_account COLLATE NOCASE",

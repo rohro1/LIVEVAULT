@@ -29,7 +29,7 @@ async function sessionCookie() {
   return `lv_session=${expires}.${Buffer.from(signature).toString("base64url")}`;
 }
 
-function createDatabase(initialAccounts = [], initialRecordings = []) {
+function createDatabase(initialAccounts = [], initialRecordings = [], initialHeldRecordings = []) {
   const accounts = new Map(initialAccounts.map((account) => [account.username, account]));
   const accountStatuses = new Map(initialAccounts.map((account) => [
     account.username,
@@ -42,7 +42,7 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
     },
   ]));
   const recordings = new Map(initialRecordings.map((recording) => [recording.drive_id, recording]));
-  const heldRecordings = new Map();
+  const heldRecordings = new Map(initialHeldRecordings.map((item) => [item.id, item]));
   const dashboardSettings = new Map();
   const activity = [];
   const queries = [];
@@ -96,6 +96,26 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
           if (sql.includes("SELECT drive_id FROM recordings WHERE drive_id")) {
             return recordings.get(values[0]) || null;
           }
+          if (sql.includes("SELECT drive_id FROM recordings") &&
+              sql.includes("WHERE username = ? AND room_id = ?")) {
+            return [...recordings.values()].find((recording) =>
+              recording.username === values[0] &&
+              recording.room_id === values[1] &&
+              recording.started_at === values[2] &&
+              recording.part_number === values[3]
+            ) || null;
+          }
+          if (sql.includes("SELECT object_key, username") &&
+              sql.includes("FROM held_recordings")) {
+            const item = heldRecordings.get(values[0]);
+            return item && {
+              object_key: item.asset_id,
+              username: item.username,
+              room_id: item.room_id,
+              started_at: item.started_at,
+              part_number: item.part_number,
+            };
+          }
           if (sql.includes("SELECT id FROM held_recordings WHERE id = ?")) {
             return heldRecordings.has(values[0]) ? { id: values[0] } : null;
           }
@@ -115,8 +135,21 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
           throw new Error(`Unexpected first() query: ${sql}`);
         },
         async all() {
-          if (sql.includes("FROM held_recordings")) {
-            return { results: [...heldRecordings.values()] };
+          if (sql.includes("FROM held_recordings") && !sql.includes("UNION")) {
+            const rows = [...heldRecordings.values()];
+            return {
+              results: sql.includes("WHERE username = ?")
+                ? rows.filter((item) => item.username === values[0])
+                : rows,
+            };
+          }
+          if (sql.includes("SELECT room_id, started_at, part_number, filename") &&
+              sql.includes("FROM recordings")) {
+            return {
+              results: [...recordings.values()].filter(
+                (recording) => recording.username === values[0],
+              ),
+            };
           }
           if (sql.includes("SELECT username FROM accounts ORDER BY username")) {
             return {
@@ -125,9 +158,13 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
                 .map((username) => ({ username })),
             };
           }
-          if (sql.includes("SELECT DISTINCT username FROM recordings")) {
+          if (sql.includes("SELECT username FROM (") &&
+              sql.includes("UNION") && sql.includes("held_recordings")) {
             return {
-              results: [...new Set([...recordings.values()].map(({ username }) => username))]
+              results: [...new Set([
+                ...[...recordings.values()].map(({ username }) => username),
+                ...[...heldRecordings.values()].map(({ username }) => username),
+              ])]
                 .sort((a, b) => a.localeCompare(b))
                 .map((username) => ({ username })),
             };
@@ -495,6 +532,15 @@ async function transferHeldToDrive(env, heldId, mode) {
 async function listHeldRecordings(env) {
   return onRequest({
     request: new Request("https://livevault.example/api/held", {
+      headers: { Cookie: await sessionCookie() },
+    }),
+    env,
+  });
+}
+
+async function getPlayerData(env, path) {
+  return onRequest({
+    request: new Request(`https://livevault.example${path}`, {
       headers: { Cookie: await sessionCookie() },
     }),
     env,
@@ -1086,6 +1132,160 @@ test("GitHub storage status rejects public repositories", async () => {
     assert.equal(result.storage.status, "error");
     assert.equal(result.storage.repository_private, false);
     assert.match(result.storage.message, /requires a private repository/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("day player combines Drive and GitHub parts in order without duplicate copies", async () => {
+  const startedAt = "20261108_120000";
+  const githubPart2 = `held_${"c".repeat(24)}`;
+  const githubPart3 = `held_${"d".repeat(24)}`;
+  const recordings = [
+    {
+      drive_id: "drive_file_12345",
+      username: "alice",
+      room_id: "room",
+      started_at: startedAt,
+      part_number: 1,
+      filename: "part001.mp4",
+      file_size: 100,
+      duration_seconds: 60,
+      created_at: "2026-11-08T17:00:00.000Z",
+    },
+    {
+      drive_id: "drive_file_67890",
+      username: "alice",
+      room_id: "room",
+      started_at: startedAt,
+      part_number: 2,
+      filename: "part002.mp4",
+      file_size: 200,
+      duration_seconds: 90,
+      created_at: "2026-11-08T17:30:00.000Z",
+    },
+  ];
+  const heldRecordings = [
+    {
+      id: githubPart2,
+      username: "alice",
+      room_id: "room",
+      started_at: startedAt,
+      part_number: 2,
+      filename: "part002.mp4",
+      file_size: 200,
+      duration_seconds: 90,
+      created_at: "2026-11-08T17:29:00.000Z",
+    },
+    {
+      id: githubPart3,
+      username: "alice",
+      room_id: "room",
+      started_at: startedAt,
+      part_number: 3,
+      filename: "part003.mp4",
+      file_size: 300,
+      duration_seconds: 120,
+      created_at: "2026-11-08T18:00:00.000Z",
+    },
+  ];
+  const env = createEnvironment(createDatabase([], recordings, heldRecordings));
+
+  const daysResponse = await getPlayerData(
+    env,
+    "/api/play/days?account=alice&basis=started",
+  );
+  assert.equal(daysResponse.status, 200);
+  assert.deepEqual((await daysResponse.json()).days, [{
+    date: "2026-11-08",
+    parts: 3,
+    sessions: 1,
+    total_seconds: 270,
+  }]);
+
+  const dayResponse = await getPlayerData(
+    env,
+    "/api/play/day?account=alice&date=2026-11-08&basis=started",
+  );
+  assert.equal(dayResponse.status, 200);
+  const { parts } = await dayResponse.json();
+  assert.deepEqual(parts.map(({ part_number, storage, src }) => ({
+    part_number,
+    storage,
+    src,
+  })), [
+    { part_number: 1, storage: "drive", src: "/api/stream/drive_file_12345" },
+    { part_number: 2, storage: "github", src: `/api/held/${githubPart2}/stream` },
+    { part_number: 3, storage: "github", src: `/api/held/${githubPart3}/stream` },
+  ]);
+});
+
+test("GitHub-only accounts remain available in the day-player account selector", async () => {
+  const heldRecordings = [{
+    id: `held_${"f".repeat(24)}`,
+    username: "bob",
+    room_id: "room",
+    started_at: "20261108_120000",
+    part_number: 1,
+    filename: "part001.mp4",
+    file_size: 100,
+    duration_seconds: 30,
+    created_at: "2026-11-08T17:00:00.000Z",
+  }];
+  const response = await listRecordings(
+    createEnvironment(createDatabase([], [], heldRecordings)),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).usernames, ["bob"]);
+});
+
+test("GitHub playback falls back to the matching Drive copy when GitHub is unavailable", async () => {
+  const heldId = `held_${"e".repeat(24)}`;
+  const startedAt = "20261108_120000";
+  const database = createDatabase(
+    [],
+    [{
+      drive_id: "drive_file_12345",
+      username: "alice",
+      room_id: "room",
+      started_at: startedAt,
+      part_number: 1,
+      created_at: "2026-11-08T17:00:00.000Z",
+    }],
+    [{
+      id: heldId,
+      asset_id: "12345",
+      username: "alice",
+      room_id: "room",
+      started_at: startedAt,
+      part_number: 1,
+    }],
+  );
+  const env = {
+    ...createEnvironment(database),
+    DRIVE_CLIENT_ID: "client-id",
+    DRIVE_CLIENT_SECRET: "client-secret",
+    DRIVE_REFRESH_TOKEN: "refresh-token",
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.includes("/releases/assets/12345")) {
+      return new Response("GitHub asset unavailable", { status: 404 });
+    }
+    if (target === "https://oauth2.googleapis.com/token") {
+      return new Response(JSON.stringify({ access_token: "drive-token" }), { status: 200 });
+    }
+    if (target.includes("/drive/v3/files/drive_file_12345")) {
+      return new Response("Drive video bytes", { status: 206 });
+    }
+    throw new Error(`Unexpected fetch: ${target}`);
+  };
+
+  try {
+    const response = await getPlayerData(env, `/api/held/${heldId}/stream`);
+    assert.equal(response.status, 206);
+    assert.equal(await response.text(), "Drive video bytes");
   } finally {
     globalThis.fetch = originalFetch;
   }

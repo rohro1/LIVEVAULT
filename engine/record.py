@@ -562,7 +562,7 @@ def held_upload(
     stamp,
     part,
     duration_seconds,
-    reason="Google Drive storage full",
+    reason="Primary GitHub storage",
 ):
     total = path.stat().st_size
     if total <= 0:
@@ -574,7 +574,9 @@ def held_upload(
     endpoint = os.environ.get("DASHBOARD_API_URL", "").rstrip("/")
     dashboard_token = os.environ.get("DASHBOARD_API_TOKEN", "")
     if not endpoint or not dashboard_token:
-        raise RuntimeError("Dashboard integration is required to register held videos")
+        raise GitHubStorageError(
+            "Dashboard integration is required to register GitHub-stored videos"
+        )
     held_id = "held_" + os.urandom(12).hex()
     asset_name = f"{held_id}.mp4"
     asset = None
@@ -615,11 +617,6 @@ def held_upload(
                 headers=headers,
                 body=body,
             )
-            if status not in {200, 201}:
-                raise RuntimeError(
-                    f"Dashboard held-video registration failed (HTTP {status})"
-                )
-            return held_id
         except (APIError, NetworkError) as error:
             last_error = error
             if isinstance(error, APIError) and error.status_code not in {
@@ -628,15 +625,22 @@ def held_upload(
                 break
             if attempt < 3:
                 time.sleep(min(2**attempt * 2, 15))
+            continue
+        if status in {200, 201}:
+            return held_id
+        last_error = GitHubStorageError(
+            f"Dashboard held-video registration failed (HTTP {status})"
+        )
+        break
 
     try:
         delete_release_asset(asset["id"])
     except GitHubStorageError as cleanup_error:
-        raise RuntimeError(
+        raise GitHubStorageError(
             "Dashboard registration failed and the uploaded GitHub asset could not "
             f"be removed: {cleanup_error}"
         ) from last_error
-    raise RuntimeError(
+    raise GitHubStorageError(
         f"Dashboard held-video registration failed: {last_error}"
     ) from last_error
 
@@ -925,27 +929,36 @@ def upload_segments(directory, username, room_id, stamp, next_part, finalized):
             if result.returncode != 0:
                 print(f"RESULT: salvaging playable partial MP4 for part {part:03d}")
             filename = f"{username}_{room_id}_{stamp}_part{part:03d}.mp4"
-            verified = drive_upload(mp4, filename, username, stamp)
-            notify_dashboard(
-                username, room_id, stamp, part, filename, duration_seconds, verified
-            )
+            try:
+                held_upload(
+                    mp4,
+                    filename,
+                    username,
+                    room_id,
+                    stamp,
+                    part,
+                    duration_seconds,
+                )
+            except GitHubStorageError as github_error:
+                print(
+                    f"WARNING: GitHub upload failed for part {part:03d}; "
+                    f"falling back to Google Drive: {github_error}"
+                )
+                try:
+                    verified = drive_upload(mp4, filename, username, stamp)
+                    notify_dashboard(
+                        username, room_id, stamp, part, filename, duration_seconds, verified
+                    )
+                except (OSError, RuntimeError, ValueError) as drive_error:
+                    raise RuntimeError(
+                        f"GitHub upload failed ({github_error}); "
+                        f"Google Drive fallback failed ({drive_error})"
+                    ) from drive_error
+                print(f"RESULT: part {part:03d} uploaded to Google Drive fallback")
+            else:
+                print(f"RESULT: part {part:03d} uploaded to GitHub storage")
             mp4.unlink()
             segment.unlink()
-            print(f"RESULT: part {part:03d} uploaded and verified in Google Drive")
-            next_part = max(next_part, part + 1)
-        except DriveStorageFullError:
-            held_upload(
-                mp4,
-                filename,
-                username,
-                room_id,
-                stamp,
-                part,
-                duration_seconds,
-            )
-            mp4.unlink()
-            segment.unlink()
-            print(f"RESULT: part {part:03d} held in GitHub storage")
             next_part = max(next_part, part + 1)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             failures.append(f"part {part:03d}: {exc}")

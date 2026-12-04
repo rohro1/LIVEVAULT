@@ -18,10 +18,10 @@ The dashboard's **Drive storage** panel shows the latest successful usage for ea
 
 The code change does not add or authorize household Google accounts by itself: configure `DRIVE_ACCOUNTS` with valid tokens before expecting those destinations to accept uploads.
 
-## 4. Use GitHub as a second video store
+## 4. Use GitHub as primary video storage
 
-When every configured Drive reports that it is out of space, the recorder stores that finished video in the repository's unpublished `LIVEVAULT held recordings` draft release. The repository must remain private, and that release must not be published. The `record` and `drive-admin` workflows need `contents: write`; this version configures those workflow permissions.
+New recording parts upload to the repository's unpublished `LIVEVAULT held recordings` draft release first. If a GitHub upload or registration fails, the recorder falls back to the configured Google Drive accounts. The repository must remain private, and the release must not be published. The `record` and `drive-admin` workflows need `contents: write`; this version configures those permissions.
 
-The dashboard's **Held uploads (GitHub storage)** section lists videos in GitHub and reports the tracked total. GitHub does not expose a total release-storage quota or free-space value, so the bar shows the largest video against GitHub's per-file upload limit instead of inventing an available-space percentage. The dashboard `GITHUB_PAT` needs repository access to report status and `Contents: Read` to play GitHub-stored videos.
+The dashboard's **GitHub video library** lists registered GitHub parts. GitHub does not expose a total release-storage quota or free-space value, so the bar shows tracked usage and the largest file against GitHub's per-file upload limit—not total available space. The dashboard `GITHUB_PAT` needs repository access to report status and `Contents: Read` to play GitHub-stored videos.
 
-Use **Copy to Drive** or **Copy to GitHub** to keep both copies. Use the corresponding **Move** action to remove the source only after the destination upload is verified. Items that do not fit remain at the source. GitHub release assets have a per-file size limit below 2 GiB; larger video parts cannot be held there.
+The day player combines Drive and GitHub parts for a live in sequence, labels each part's storage location, and lets you jump to a specific part. If GitHub playback fails for a part that also exists in Drive, the player tries that Drive copy. To choose Drive for one GitHub part, select **Move to Drive** in the GitHub video library; **Copy to Drive** keeps both copies. A duplicate copy is counted and played only once. GitHub release assets have a per-file size limit below 2 GiB; larger parts automatically use Drive instead.

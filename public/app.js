@@ -770,7 +770,7 @@ function renderHeld(data) {
 
   heldBody.replaceChildren();
   heldSummary.textContent = held.length
-    ? `${held.length} video(s) stored in GitHub (${formatBytes(totalBytes)}). Copy to Drive to keep both, or move to transfer storage.`
+    ? `${held.length} video(s) stored in GitHub (${formatBytes(totalBytes)}). Copy to Drive to keep both, or move a specific part to Drive.`
     : "No videos are currently stored in GitHub.";
   heldCopyAll.disabled = held.length === 0;
   heldMoveAll.disabled = held.length === 0;
@@ -1379,7 +1379,9 @@ function renderPlayerPlaylist() {
     button.type = "button";
     button.className = "player-part secondary";
     button.dataset.index = String(index);
-    button.textContent = `Part ${String(part.part).padStart(3, "0")} · ${formatDuration(part.duration)} · ${formatBytes(part.size)}`;
+    button.textContent =
+      `${part.storage === "github" ? "GitHub" : "Drive"} · ` +
+      `Part ${String(part.part).padStart(3, "0")} · ${formatDuration(part.duration)} · ${formatBytes(part.size)}`;
     item.append(button);
     playerPlaylist.append(item);
   });
@@ -1404,6 +1406,7 @@ function startPlaylist(items, title) {
     filename: item.filename,
     size: item.file_size,
     duration: Number(item.duration_seconds) > 0 ? Number(item.duration_seconds) : 0,
+    storage: item.storage,
   }));
   playerIndex = 0;
   playerPendingSeek = null;
@@ -1503,7 +1506,7 @@ playerVideo.addEventListener("error", () => {
   if (!playerParts[playerIndex]) return;
   showNotice(
     `Playback failed for part ${String(playerParts[playerIndex].part).padStart(3, "0")}. ` +
-    "Check that the Drive playback secrets are set on Cloudflare Pages.",
+    "Check that the source storage credentials and playback permissions are configured.",
     true,
   );
 });
