@@ -547,6 +547,93 @@ async function getPlayerData(env, path) {
   });
 }
 
+test("live relay falls back to HEVC FLV when TikTok omits H.264 FLV", async () => {
+  const originalFetch = globalThis.fetch;
+  const selectedStreamUrl = "https://stream.tiktokcdn.com/live-hevc.flv";
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith("https://www.tiktok.com/api-live/user/room/")) {
+      return new Response(JSON.stringify({
+        data: {
+          user: { status: 2, roomId: "123" },
+          liveRoom: {
+            status: 2,
+            hevcStreamData: {
+              pull_data: {
+                stream_data: JSON.stringify({
+                  data: { origin: { main: { flv: selectedStreamUrl } } },
+                }),
+              },
+            },
+          },
+        },
+      }), { status: 200 });
+    }
+    assert.equal(String(url), selectedStreamUrl);
+    return new Response("hevc flv bytes", { status: 200 });
+  };
+
+  try {
+    const response = await getPlayerData(
+      createEnvironment(createDatabase([{ username: "alice", active: 1 }])),
+      "/api/live/alice/stream?quality=auto",
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Content-Type"), "video/x-flv");
+    assert.equal(response.headers.get("X-Live-Codec"), "hevc");
+    assert.equal(await response.text(), "hevc flv bytes");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("live relay prefers H.264 FLV when both H.264 and HEVC are available", async () => {
+  const originalFetch = globalThis.fetch;
+  const selectedStreamUrl = "https://stream.tiktokcdn.com/live-h264.flv";
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith("https://www.tiktok.com/api-live/user/room/")) {
+      return new Response(JSON.stringify({
+        data: {
+          user: { status: 2, roomId: "123" },
+          liveRoom: {
+            status: 2,
+            streamData: {
+              pull_data: {
+                stream_data: JSON.stringify({
+                  data: { origin: { main: { flv: selectedStreamUrl } } },
+                }),
+              },
+            },
+            hevcStreamData: {
+              pull_data: {
+                stream_data: JSON.stringify({
+                  data: {
+                    origin: {
+                      main: { flv: "https://stream.tiktokcdn.com/live-hevc.flv" },
+                    },
+                  },
+                }),
+              },
+            },
+          },
+        },
+      }), { status: 200 });
+    }
+    assert.equal(String(url), selectedStreamUrl);
+    return new Response("h264 flv bytes", { status: 200 });
+  };
+
+  try {
+    const response = await getPlayerData(
+      createEnvironment(createDatabase([{ username: "alice", active: 1 }])),
+      "/api/live/alice/stream?quality=auto",
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("X-Live-Codec"), "h264");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 async function backfillDurations(env) {
   return onRequest({
     request: new Request("https://livevault.example/api/recordings/backfill-duration", {

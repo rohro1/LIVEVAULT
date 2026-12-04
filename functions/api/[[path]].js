@@ -937,11 +937,9 @@ async function liveStreamUrl(username, requestedQuality = "auto") {
     throw new HttpError(400, "Unsupported video quality");
   }
 
-  // mpegts.js requires an FLV stream. Keep H.264 FLV renditions
-  // rather than passing unsupported HEVC or HLS streams to the player.
+  // mpegts.js supports H.264 and HEVC FLV; prefer the broadly supported H.264.
   const choices = liveStreamOptions(data.liveRoom).filter(
     option =>
-      option.codec === "h264" &&
       option.fmt === "flv" &&
       typeof option.url === "string" &&
       option.url.length > 0
@@ -950,9 +948,14 @@ async function liveStreamUrl(username, requestedQuality = "auto") {
   if (!choices.length) {
     throw new HttpError(
       404,
-      "TikTok is not offering an H.264 FLV video stream right now"
+      "TikTok did not provide an H.264 or HEVC FLV stream for this player"
     );
   }
+
+  const h264Choices = choices.filter(option => option.codec === "h264");
+  const playableChoices = h264Choices.length
+    ? h264Choices
+    : choices.filter(option => option.codec === "hevc");
 
   const tiers = {
     ld: 1,
@@ -980,7 +983,7 @@ async function liveStreamUrl(username, requestedQuality = "auto") {
   // Deduplicate quality names and prefer the highest available
   // rendition at or below the requested tier.
   const unique = new Map();
-  for (const option of choices) {
+  for (const option of playableChoices) {
     const key = option.quality.toLowerCase();
     const existing = unique.get(key);
     if (!existing) unique.set(key, option);
@@ -1059,6 +1062,7 @@ async function relayLive(request, env, rawUsername) {
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
       "X-Live-Quality": selectedStream.quality,
+      "X-Live-Codec": selectedStream.codec,
     },
   });
 }
