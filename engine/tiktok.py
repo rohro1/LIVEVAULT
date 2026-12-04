@@ -15,6 +15,19 @@ USER_AGENT = (
 )
 
 
+def _object(value):
+    for _ in range(3):
+        if isinstance(value, dict):
+            return value
+        if not isinstance(value, str):
+            return None
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return None
+    return value if isinstance(value, dict) else None
+
+
 def status_url(username):
     return (
         "https://www.tiktok.com/api-live/user/room/?aid=1988&uniqueId="
@@ -35,16 +48,10 @@ def stream_candidates(room):
     if not isinstance(room, dict):
         return out, seen_keys
     for key, codec in (("streamData", "h264"), ("hevcStreamData", "hevc")):
-        stream = room.get(key)
-        pull_data = stream.get("pull_data") if isinstance(stream, dict) else None
-        raw = pull_data.get("stream_data") if isinstance(pull_data, dict) else None
-        if not raw:
-            continue
-        try:
-            stream_data = json.loads(raw) if isinstance(raw, str) else raw
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(stream_data, dict):
+        stream = _object(room.get(key))
+        pull_data = _object(stream.get("pull_data")) if stream else None
+        stream_data = _object(pull_data.get("stream_data")) if pull_data else None
+        if stream_data is None:
             continue
         data = stream_data.get("data") or {}
         if not isinstance(data, dict):

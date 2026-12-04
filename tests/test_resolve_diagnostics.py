@@ -25,6 +25,33 @@ class DescribeResponseTests(unittest.TestCase):
         r = resolve.describe_response({"data": {"user": {"status": 2}, "liveRoom": {}}})
         self.assertFalse(r["room_present"])
         self.assertEqual(r["room_keys"], [])
+        self.assertFalse(r["playback_metadata"]["h264_present"])
+        self.assertEqual(r["playback_metadata"]["candidates"], [])
+
+    def test_live_room_diagnostics_report_formats_without_stream_urls(self):
+        response = {"data": {
+            "user": {"status": 2, "roomId": "123"},
+            "liveRoom": {
+                "status": 2,
+                "streamData": {"pull_data": {"stream_data": json.dumps({
+                    "data": {
+                        "origin": {
+                            "main": {
+                                "hls": "https://example.test/live.m3u8?secret=hidden",
+                            },
+                        },
+                    },
+                })}},
+            },
+        }}
+
+        summary = resolve.describe_response(response)
+
+        self.assertEqual(
+            summary["playback_metadata"]["candidates"],
+            ["h264/origin/hls"],
+        )
+        self.assertNotIn("secret", json.dumps(summary))
 
     def test_unexpected_shapes_do_not_raise(self):
         self.assertEqual(resolve.describe_response(None), {"type": "NoneType"})

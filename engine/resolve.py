@@ -39,6 +39,7 @@ def describe_response(d):
     data = _dict(d.get("data"))
     user = _dict(data.get("user"))
     room = _dict(data.get("liveRoom"))
+    candidates, _ = stream_candidates(room)
     return {
         "top_keys": sorted(str(k) for k in d),
         "top_flags": _flags(d),
@@ -48,6 +49,17 @@ def describe_response(d):
         "room_present": bool(room),
         "room_keys": sorted(str(k) for k in room),
         "room_flags": _flags(room),
+        "room_id_present": bool(user.get("roomId")),
+        "playback_metadata": {
+            "h264_present": bool(room.get("streamData")),
+            "hevc_present": bool(room.get("hevcStreamData")),
+            "h264_container_type": type(room.get("streamData")).__name__,
+            "hevc_container_type": type(room.get("hevcStreamData")).__name__,
+            "candidates": [
+                f"{item['codec']}/{item['quality']}/{item['fmt']}"
+                for item in candidates
+            ],
+        },
     }
 
 def main():

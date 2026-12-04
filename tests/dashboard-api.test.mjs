@@ -667,6 +667,67 @@ test("live relay explains when TikTok provides HLS but no supported FLV", async 
   }
 });
 
+test("live relay accepts nested JSON-encoded stream metadata", async () => {
+  const originalFetch = globalThis.fetch;
+  const selectedStreamUrl = "https://stream.tiktokcdn.com/live-nested.flv";
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith("https://www.tiktok.com/api-live/user/room/")) {
+      return new Response(JSON.stringify({
+        data: {
+          user: { status: 2, roomId: "123" },
+          liveRoom: {
+            status: 2,
+            streamData: JSON.stringify({
+              pull_data: JSON.stringify({
+                stream_data: JSON.stringify({
+                  data: { origin: { main: { flv: selectedStreamUrl } } },
+                }),
+              }),
+            }),
+          },
+        },
+      }), { status: 200 });
+    }
+    assert.equal(String(url), selectedStreamUrl);
+    return new Response("nested stream bytes", { status: 200 });
+  };
+
+  try {
+    const response = await getPlayerData(
+      createEnvironment(createDatabase([{ username: "alice", active: 1 }])),
+      "/api/live/alice/stream?quality=auto",
+    );
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), "nested stream bytes");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("live relay explains when TikTok returns no playback metadata", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.ok(String(url).startsWith("https://www.tiktok.com/api-live/user/room/"));
+    return new Response(JSON.stringify({
+      data: {
+        user: { status: 2, roomId: "123" },
+        liveRoom: { status: 2 },
+      },
+    }), { status: 200 });
+  };
+
+  try {
+    const response = await getPlayerData(
+      createEnvironment(createDatabase([{ username: "alice", active: 1 }])),
+      "/api/live/alice/stream?quality=auto",
+    );
+    assert.equal(response.status, 404);
+    assert.match((await response.json()).error, /did not include streamData or hevcStreamData/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 async function backfillDurations(env) {
   return onRequest({
     request: new Request("https://livevault.example/api/recordings/backfill-duration", {

@@ -528,8 +528,16 @@ def drive_upload(path, filename, username, stamp):
             continue
 
         try:
+            print(
+                f"UPLOAD: destination=Google Drive account={name} status=starting "
+                f"filename={filename} size_bytes={total}"
+            )
             verified = _drive_upload_to(access_token, path, filename, username, stamp)
         except APIError as exc:
+            print(
+                f"UPLOAD: destination=Google Drive account={name} "
+                f"status=failed filename={filename} reason=HTTP {exc.status_code}"
+            )
             if is_storage_quota_error(exc):
                 skipped.append(f"{name}: Google reported storage quota exceeded")
                 capacity_statuses.append("full")
@@ -539,8 +547,17 @@ def drive_upload(path, filename, username, stamp):
                 )
                 continue
             raise
+        except (NetworkError, OSError, RuntimeError) as exc:
+            print(
+                f"UPLOAD: destination=Google Drive account={name} "
+                f"status=failed filename={filename} reason={type(exc).__name__}"
+            )
+            raise
         verified["drive_account"] = name
-        print(f"RESULT: uploaded to Drive account {name}")
+        print(
+            f"UPLOAD: destination=Google Drive account={name} status=complete "
+            f"filename={filename}"
+        )
         return verified
 
     if len(capacity_statuses) == len(accounts) and all(
@@ -568,12 +585,24 @@ def held_upload(
     if total <= 0:
         raise GitHubStorageError("Refusing to store an empty recording part")
     if total > MAX_ASSET_BYTES:
+        print(
+            f"UPLOAD: destination=GitHub release status=failed "
+            f"filename={filename} reason=per-file size limit exceeded"
+        )
         raise GitHubStorageError(
             "This recording part exceeds GitHub's 2 GiB per-file limit and cannot be held"
         )
+    print(
+        f"UPLOAD: destination=GitHub release status=starting "
+        f"filename={filename} size_bytes={total}"
+    )
     endpoint = os.environ.get("DASHBOARD_API_URL", "").rstrip("/")
     dashboard_token = os.environ.get("DASHBOARD_API_TOKEN", "")
     if not endpoint or not dashboard_token:
+        print(
+            f"UPLOAD: destination=GitHub release status=failed "
+            f"filename={filename} reason=dashboard registration is not configured"
+        )
         raise GitHubStorageError(
             "Dashboard integration is required to register GitHub-stored videos"
         )
@@ -584,11 +613,19 @@ def held_upload(
         try:
             asset = upload_release_asset(path, asset_name)
             break
-        except GitHubStorageError:
+        except GitHubStorageError as error:
             if attempt == 2:
+                print(
+                    f"UPLOAD: destination=GitHub release status=failed "
+                    f"filename={filename} reason={error}"
+                )
                 raise
             time.sleep(2**attempt * 3)
     if not isinstance(asset, dict) or not isinstance(asset.get("id"), int):
+        print(
+            f"UPLOAD: destination=GitHub release status=failed "
+            f"filename={filename} reason=GitHub returned an invalid asset ID"
+        )
         raise GitHubStorageError("GitHub did not return a valid held-video asset ID")
     print(f"::add-mask::{dashboard_token}")
     payload = {
@@ -627,6 +664,10 @@ def held_upload(
                 time.sleep(min(2**attempt * 2, 15))
             continue
         if status in {200, 201}:
+            print(
+                f"UPLOAD: destination=GitHub release status=complete "
+                f"filename={filename} size_bytes={total}"
+            )
             return held_id
         last_error = GitHubStorageError(
             f"Dashboard held-video registration failed (HTTP {status})"
@@ -636,10 +677,18 @@ def held_upload(
     try:
         delete_release_asset(asset["id"])
     except GitHubStorageError as cleanup_error:
+        print(
+            f"UPLOAD: destination=GitHub release status=failed "
+            f"filename={filename} reason=registration failed and cleanup failed"
+        )
         raise GitHubStorageError(
             "Dashboard registration failed and the uploaded GitHub asset could not "
             f"be removed: {cleanup_error}"
         ) from last_error
+    print(
+        f"UPLOAD: destination=GitHub release status=failed "
+        f"filename={filename} reason=dashboard registration failed"
+    )
     raise GitHubStorageError(
         f"Dashboard held-video registration failed: {last_error}"
     ) from last_error
@@ -929,6 +978,10 @@ def upload_segments(directory, username, room_id, stamp, next_part, finalized):
             if result.returncode != 0:
                 print(f"RESULT: salvaging playable partial MP4 for part {part:03d}")
             filename = f"{username}_{room_id}_{stamp}_part{part:03d}.mp4"
+            print(
+                f"UPLOAD: part={part:03d} destination=GitHub status=starting "
+                f"filename={filename} size_bytes={mp4.stat().st_size}"
+            )
             held_upload(
                 mp4,
                 filename,
@@ -938,11 +991,18 @@ def upload_segments(directory, username, room_id, stamp, next_part, finalized):
                 part,
                 duration_seconds,
             )
-            print(f"RESULT: part {part:03d} uploaded to GitHub storage")
+            print(
+                f"UPLOAD: part={part:03d} destination=GitHub status=complete "
+                f"filename={filename}"
+            )
             mp4.unlink()
             segment.unlink()
             next_part = max(next_part, part + 1)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            print(
+                f"UPLOAD: part={part:03d} destination=GitHub "
+                f"status=failed reason={type(exc).__name__}"
+            )
             failures.append(f"part {part:03d}: {exc}")
     if failures:
         raise RuntimeError(

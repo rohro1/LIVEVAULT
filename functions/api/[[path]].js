@@ -869,10 +869,14 @@ function liveStreamOptions(room) {
   const options = [];
   if (!room || typeof room !== "object") return options;
   for (const [key, codec] of [["streamData", "h264"], ["hevcStreamData", "hevc"]]) {
-    const pull = room[key] && room[key].pull_data;
-    let raw = pull && pull.stream_data;
-    if (!raw) continue;
+    let stream = room[key];
+    let pull;
+    let raw;
     try {
+      if (typeof stream === "string") stream = JSON.parse(stream);
+      pull = stream && stream.pull_data;
+      if (typeof pull === "string") pull = JSON.parse(pull);
+      raw = pull && pull.stream_data;
       if (typeof raw === "string") raw = JSON.parse(raw);
     } catch {
       continue;
@@ -951,7 +955,7 @@ async function liveStreamUrl(username, requestedQuality = "auto") {
       404,
       options.some(option => option.fmt === "hls")
         ? "TikTok provided HLS only. The dashboard preview requires FLV, but the recorder can capture HLS."
-        : "TikTok did not provide a playable stream URL to this request"
+        : "TikTok's response did not include streamData or hevcStreamData playback URLs accessible to this request."
     );
   }
 

@@ -78,6 +78,28 @@ class MonitorTests(unittest.TestCase):
         }
         self.assertTrue(parse_live_status(response))
 
+    def test_parse_live_status_accepts_json_encoded_stream_containers(self):
+        stream_data = json.dumps({
+            "data": {
+                "hd": {
+                    "main": {"flv": "https://example.test/stream"},
+                },
+            },
+        })
+        response = {
+            "data": {
+                "user": {"status": 2, "roomId": "123"},
+                "liveRoom": {
+                    "status": 2,
+                    "streamData": json.dumps({
+                        "pull_data": json.dumps({"stream_data": stream_data}),
+                    }),
+                },
+            },
+        }
+
+        self.assertTrue(parse_live_status(response))
+
     def test_parse_live_status_does_not_report_offline_without_confirmation(self):
         response = {
             "data": {

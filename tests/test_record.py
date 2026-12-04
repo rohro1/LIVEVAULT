@@ -1,7 +1,9 @@
+import io
 import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
@@ -207,6 +209,7 @@ class RecorderTests(unittest.TestCase):
                 Path(command[-1]).write_bytes(b"mp4 data")
                 return Mock(returncode=0)
 
+            output = io.StringIO()
             with patch("record.subprocess.run", side_effect=convert_segment), patch(
                 "record.probe_duration", return_value=30
             ), patch(
@@ -214,12 +217,14 @@ class RecorderTests(unittest.TestCase):
                 side_effect=GitHubStorageError("GitHub release is unavailable"),
             ), patch("record.drive_upload") as drive_upload, self.assertRaisesRegex(
                 RuntimeError, "part 001: GitHub release is unavailable"
-            ):
+            ), redirect_stdout(output):
                 upload_segments(directory, "alice", "room", "20261108_120000", 1, True)
             segment_exists = segment.exists()
 
         drive_upload.assert_not_called()
         self.assertTrue(segment_exists)
+        self.assertIn("destination=GitHub status=starting", output.getvalue())
+        self.assertIn("destination=GitHub status=failed", output.getvalue())
 
     def test_drive_chunk_retries_a_transient_gateway_error(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -236,16 +241,26 @@ class RecorderTests(unittest.TestCase):
                     b'"trashed":false,"parents":["folder-id"]}'
                 )),
             ]
+            output = io.StringIO()
             with patch("record.refresh_token", return_value="access-token"), patch(
                 "record.recording_folder_id", return_value="folder-id"
             ), patch(
                 "record.api_request", side_effect=responses
             ) as request, patch("record.time.sleep"):
-                verified = drive_upload(
-                    path, "part.mp4", "alice", "20261108_120000"
-                )
+                with redirect_stdout(output):
+                    verified = drive_upload(
+                        path, "part.mp4", "alice", "20261108_120000"
+                    )
 
         self.assertEqual(verified["id"], "drive-id")
+        self.assertIn(
+            "destination=Google Drive account=drive1 status=starting filename=part.mp4",
+            output.getvalue(),
+        )
+        self.assertIn(
+            "destination=Google Drive account=drive1 status=complete filename=part.mp4",
+            output.getvalue(),
+        )
         self.assertEqual(request.call_count, 5)
         self.assertEqual(
             json.loads(request.call_args_list[0].kwargs["body"])["parents"],
