@@ -42,6 +42,7 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
     },
   ]));
   const recordings = new Map(initialRecordings.map((recording) => [recording.drive_id, recording]));
+  const heldRecordings = new Map();
   const dashboardSettings = new Map();
   const activity = [];
   const queries = [];
@@ -51,7 +52,11 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
     accountStatuses,
     activity,
     dashboardSettings,
+    heldRecordings,
     queries,
+    async batch() {
+      return [];
+    },
     prepare(sql) {
       let values = [];
       const query = { sql, bindings: [] };
@@ -91,6 +96,9 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
           if (sql.includes("SELECT drive_id FROM recordings WHERE drive_id")) {
             return recordings.get(values[0]) || null;
           }
+          if (sql.includes("SELECT id FROM held_recordings WHERE id = ?")) {
+            return heldRecordings.has(values[0]) ? { id: values[0] } : null;
+          }
           if (sql.includes(
             "SELECT COUNT(*) AS count FROM recordings WHERE duration_seconds IS NULL",
           )) {
@@ -107,6 +115,9 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
           throw new Error(`Unexpected first() query: ${sql}`);
         },
         async all() {
+          if (sql.includes("FROM held_recordings")) {
+            return { results: [...heldRecordings.values()] };
+          }
           if (sql.includes("SELECT username FROM accounts ORDER BY username")) {
             return {
               results: [...accounts.keys()]
@@ -220,6 +231,24 @@ function createDatabase(initialAccounts = [], initialRecordings = []) {
           throw new Error(`Unexpected all() query: ${sql}`);
         },
         async run() {
+          if (sql.includes("INSERT OR REPLACE INTO held_recordings")) {
+            heldRecordings.set(values[0], {
+              id: values[0],
+              asset_id: values[1],
+              username: values[2],
+              room_id: values[3],
+              started_at: values[4],
+              part_number: values[5],
+              filename: values[6],
+              file_size: values[7],
+              duration_seconds: values[8],
+              reason: values[9],
+            });
+            return { meta: { changes: 1 } };
+          }
+          if (sql.includes("DELETE FROM held_recordings WHERE id = ?")) {
+            return { meta: { changes: Number(heldRecordings.delete(values[0])) } };
+          }
           if (sql.includes("INSERT INTO accounts")) {
             accounts.set(values[0], {
               ...(accounts.get(values[0]) || {}),
@@ -423,6 +452,51 @@ async function deleteRecording(env, driveId) {
         },
       },
     ),
+    env,
+  });
+}
+
+async function transferRecordingToGitHub(env, driveId, mode) {
+  return onRequest({
+    request: new Request(
+      `https://livevault.example/api/recordings/${encodeURIComponent(driveId)}/transfer-to-github`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: await sessionCookie(),
+          Origin: "https://livevault.example",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ mode }),
+      },
+    ),
+    env,
+  });
+}
+
+async function transferHeldToDrive(env, heldId, mode) {
+  return onRequest({
+    request: new Request(
+      `https://livevault.example/api/held/${encodeURIComponent(heldId)}/${mode}`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: await sessionCookie(),
+          Origin: "https://livevault.example",
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+      },
+    ),
+    env,
+  });
+}
+
+async function listHeldRecordings(env) {
+  return onRequest({
+    request: new Request("https://livevault.example/api/held", {
+      headers: { Cookie: await sessionCookie() },
+    }),
     env,
   });
 }
@@ -883,6 +957,135 @@ test("recording deletion queues a Drive workflow for only a known dashboard reco
       ref: "main",
       inputs: { action: "delete", drive_id: recording.drive_id },
     });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Drive-to-GitHub transfer dispatches explicit copy or move semantics", async () => {
+  const recording = { drive_id: "drive_file_12345" };
+  const database = createDatabase([], [recording]);
+  const originalFetch = globalThis.fetch;
+  const dispatches = [];
+  globalThis.fetch = async (url, options) => {
+    if (String(url).endsWith("/actions/workflows/drive-admin.yml/dispatches")) {
+      dispatches.push(JSON.parse(options.body));
+    }
+    return new Response(null, { status: 204 });
+  };
+
+  try {
+    for (const mode of ["copy", "move"]) {
+      const response = await transferRecordingToGitHub(
+        createEnvironment(database),
+        recording.drive_id,
+        mode,
+      );
+      assert.equal(response.status, 202);
+    }
+    assert.deepEqual(dispatches, ["copy", "move"].map((transfer_mode) => ({
+      ref: "main",
+      inputs: {
+        action: "drive-to-github",
+        drive_id: recording.drive_id,
+        transfer_mode,
+      },
+    })));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("GitHub-to-Drive transfer dispatches explicit copy or move semantics", async () => {
+  const heldId = `held_${"a".repeat(24)}`;
+  const database = createDatabase();
+  database.heldRecordings.set(heldId, { id: heldId });
+  const originalFetch = globalThis.fetch;
+  const dispatches = [];
+  globalThis.fetch = async (url, options) => {
+    if (String(url).endsWith("/actions/workflows/drive-admin.yml/dispatches")) {
+      dispatches.push(JSON.parse(options.body));
+    }
+    return new Response(null, { status: 204 });
+  };
+
+  try {
+    for (const mode of ["copy", "move"]) {
+      const response = await transferHeldToDrive(
+        createEnvironment(database),
+        heldId,
+        mode,
+      );
+      assert.equal(response.status, 202);
+    }
+    assert.deepEqual(dispatches, ["copy", "move"].map((transfer_mode) => ({
+      ref: "main",
+      inputs: {
+        action: "held-to-drive",
+        drive_id: heldId,
+        transfer_mode,
+      },
+    })));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("GitHub storage status reports tracked use without exposing asset IDs", async () => {
+  const heldId = `held_${"b".repeat(24)}`;
+  const database = createDatabase();
+  database.heldRecordings.set(heldId, {
+    id: heldId,
+    asset_id: "12345",
+    username: "alice",
+    room_id: "room",
+    started_at: "20261108_120000",
+    part_number: 1,
+    filename: "alice_room_20261108_120000_part001.mp4",
+    file_size: 2048,
+    duration_seconds: 30,
+    reason: "Google Drive storage full",
+    created_at: "2026-11-08T17:00:00.000Z",
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.equal(String(url), "https://api.github.com/repos/owner/repo");
+    return new Response(JSON.stringify({ private: true }), { status: 200 });
+  };
+
+  try {
+    const response = await listHeldRecordings(createEnvironment(database));
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.deepEqual(result.storage, {
+      status: "connected",
+      used_bytes: 2048,
+      item_count: 1,
+      largest_file_bytes: 2048,
+      max_asset_bytes: 2 * 1024 ** 3 - 1,
+      total_limit_bytes: null,
+      repository_private: true,
+      message: "GitHub repository is reachable. GitHub does not expose a total release-storage quota.",
+    });
+    assert.equal(result.held[0].asset_id, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("GitHub storage status rejects public repositories", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({ private: false }),
+    { status: 200 },
+  );
+
+  try {
+    const response = await listHeldRecordings(createEnvironment(createDatabase()));
+    const result = await response.json();
+    assert.equal(result.storage.status, "error");
+    assert.equal(result.storage.repository_private, false);
+    assert.match(result.storage.message, /requires a private repository/);
   } finally {
     globalThis.fetch = originalFetch;
   }

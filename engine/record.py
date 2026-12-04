@@ -17,6 +17,12 @@ from zoneinfo import ZoneInfo
 
 from monitor import in_quiet_hours
 from relay import Relay, codec_args, input_args, relay_enabled
+from github_storage import (
+    GitHubStorageError,
+    MAX_ASSET_BYTES,
+    delete_release_asset,
+    upload_release_asset,
+)
 
 API = "https://api.github.com"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
@@ -55,6 +61,10 @@ class APIError(RuntimeError):
         super().__init__(f"Remote API request failed (HTTP {status_code})")
         self.status_code = status_code
         self.response_body = response_body
+
+
+class DriveStorageFullError(RuntimeError):
+    pass
 
 
 class CaptureStartupError(RuntimeError):
@@ -466,6 +476,7 @@ def drive_upload(path, filename, username, stamp):
         raise RuntimeError("DRIVE_MIN_FREE_BYTES must be a non-negative integer")
 
     skipped = []
+    capacity_statuses = []
     for account in accounts:
         name = account["name"]
         try:
@@ -485,6 +496,7 @@ def drive_upload(path, filename, username, stamp):
 
                 if free_bytes < total + min_free_bytes:
                     skipped.append(f"{name}: insufficient free space")
+                    capacity_statuses.append("full")
                     print(
                         f"RESULT: Drive account {name} has insufficient free space; "
                         "trying the next account"
@@ -493,33 +505,140 @@ def drive_upload(path, filename, username, stamp):
         except NetworkError:
             raise
         except APIError as exc:
+            if is_storage_quota_error(exc):
+                skipped.append(f"{name}: Google reported storage quota exceeded")
+                capacity_statuses.append("full")
+                print(
+                    f"RESULT: Drive account {name} reported storage quota exceeded; "
+                    "trying the next account"
+                )
+                continue
             if not is_multi_drive or exc.status_code not in {400, 401, 403}:
                 raise
             skipped.append(f"{name}: authorization or quota lookup failed")
+            capacity_statuses.append("unavailable")
             print(f"WARNING: Drive account {name} could not be checked; trying the next account")
             continue
         except RuntimeError as exc:
             if not is_multi_drive:
                 raise
             skipped.append(f"{name}: OAuth configuration unavailable")
+            capacity_statuses.append("unavailable")
             print(f"WARNING: Drive account {name} is unavailable; trying the next account")
             continue
 
         try:
             verified = _drive_upload_to(access_token, path, filename, username, stamp)
         except APIError as exc:
-            if not is_multi_drive or not is_storage_quota_error(exc):
-                raise
-            skipped.append(f"{name}: Google reported storage quota exceeded")
-            print(f"RESULT: Drive account {name} reported storage quota exceeded; trying the next account")
-            continue
+            if is_storage_quota_error(exc):
+                skipped.append(f"{name}: Google reported storage quota exceeded")
+                capacity_statuses.append("full")
+                print(
+                    f"RESULT: Drive account {name} reported storage quota exceeded; "
+                    "trying the next account"
+                )
+                continue
+            raise
         verified["drive_account"] = name
         print(f"RESULT: uploaded to Drive account {name}")
         return verified
 
+    if len(capacity_statuses) == len(accounts) and all(
+        status == "full" for status in capacity_statuses
+    ):
+        raise DriveStorageFullError(
+            "All configured Google Drive accounts are out of available storage"
+        )
     raise RuntimeError(
         "No Google Drive account could take this upload: " + "; ".join(skipped)
     )
+
+
+def held_upload(
+    path,
+    filename,
+    username,
+    room_id,
+    stamp,
+    part,
+    duration_seconds,
+    reason="Google Drive storage full",
+):
+    total = path.stat().st_size
+    if total <= 0:
+        raise GitHubStorageError("Refusing to store an empty recording part")
+    if total > MAX_ASSET_BYTES:
+        raise GitHubStorageError(
+            "This recording part exceeds GitHub's 2 GiB per-file limit and cannot be held"
+        )
+    endpoint = os.environ.get("DASHBOARD_API_URL", "").rstrip("/")
+    dashboard_token = os.environ.get("DASHBOARD_API_TOKEN", "")
+    if not endpoint or not dashboard_token:
+        raise RuntimeError("Dashboard integration is required to register held videos")
+    held_id = "held_" + os.urandom(12).hex()
+    asset_name = f"{held_id}.mp4"
+    asset = None
+    for attempt in range(3):
+        try:
+            asset = upload_release_asset(path, asset_name)
+            break
+        except GitHubStorageError:
+            if attempt == 2:
+                raise
+            time.sleep(2**attempt * 3)
+    if not isinstance(asset, dict) or not isinstance(asset.get("id"), int):
+        raise GitHubStorageError("GitHub did not return a valid held-video asset ID")
+    print(f"::add-mask::{dashboard_token}")
+    payload = {
+        "id": held_id,
+        "asset_id": asset["id"],
+        "username": username,
+        "room_id": room_id,
+        "started_at": stamp,
+        "part_number": part,
+        "filename": filename,
+        "file_size": total,
+        "duration_seconds": duration_seconds,
+        "reason": reason,
+    }
+    body = json.dumps(payload).encode()
+    headers = {
+        "Authorization": f"Bearer {dashboard_token}",
+        "Content-Type": "application/json",
+    }
+    last_error = None
+    for attempt in range(4):
+        try:
+            status, _, _ = api_request(
+                endpoint + "/api/internal/held/register",
+                method="POST",
+                headers=headers,
+                body=body,
+            )
+            if status not in {200, 201}:
+                raise RuntimeError(
+                    f"Dashboard held-video registration failed (HTTP {status})"
+                )
+            return held_id
+        except (APIError, NetworkError) as error:
+            last_error = error
+            if isinstance(error, APIError) and error.status_code not in {
+                408, 429, 500, 502, 503, 504,
+            }:
+                break
+            if attempt < 3:
+                time.sleep(min(2**attempt * 2, 15))
+
+    try:
+        delete_release_asset(asset["id"])
+    except GitHubStorageError as cleanup_error:
+        raise RuntimeError(
+            "Dashboard registration failed and the uploaded GitHub asset could not "
+            f"be removed: {cleanup_error}"
+        ) from last_error
+    raise RuntimeError(
+        f"Dashboard held-video registration failed: {last_error}"
+    ) from last_error
 
 
 def _drive_upload_to(access_token, path, filename, username, stamp):
@@ -813,6 +932,20 @@ def upload_segments(directory, username, room_id, stamp, next_part, finalized):
             mp4.unlink()
             segment.unlink()
             print(f"RESULT: part {part:03d} uploaded and verified in Google Drive")
+            next_part = max(next_part, part + 1)
+        except DriveStorageFullError:
+            held_upload(
+                mp4,
+                filename,
+                username,
+                room_id,
+                stamp,
+                part,
+                duration_seconds,
+            )
+            mp4.unlink()
+            segment.unlink()
+            print(f"RESULT: part {part:03d} held in GitHub storage")
             next_part = max(next_part, part + 1)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             failures.append(f"part {part:03d}: {exc}")

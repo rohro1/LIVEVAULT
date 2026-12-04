@@ -249,7 +249,57 @@
           </div>
         </section>
 
-        <section class="panel diagnostics-panel">
+        <section class="panel" id="held-panel">
+          <div class="section-title">
+            <div>
+              <h2>Held uploads (GitHub storage)</h2>
+              <p>Browse videos stored in GitHub. Copy to keep both copies, or move to transfer between GitHub and Drive.</p>
+            </div>
+            <div class="row-actions">
+              <button id="held-copy-all" class="secondary" type="button" disabled>Copy all to Drive</button>
+              <button id="held-move-all" class="secondary" type="button" disabled>Move all to Drive</button>
+              <button id="held-refresh" class="secondary" type="button">Refresh</button>
+            </div>
+          </div>
+          <div class="github-storage-card" id="github-storage-card" data-status="checking">
+            <div class="github-storage-heading">
+              <strong>GitHub storage</strong>
+              <span id="github-storage-status" class="status-pill">Checking</span>
+            </div>
+            <div class="github-storage-track" role="progressbar"
+                 aria-label="Largest GitHub video compared with the per-file limit"
+                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="github-storage-fill"></div>
+            </div>
+            <div class="github-storage-stats">
+              <span id="github-storage-used">Checking stored videos…</span>
+              <span id="github-storage-largest"></span>
+            </div>
+            <p id="github-storage-detail" class="storage-updated">
+              GitHub does not report a total release-storage quota. The bar shows the largest video
+              against GitHub’s per-file limit.
+            </p>
+          </div>
+          <p id="held-summary" class="player-summary" role="status"></p>
+          <div class="table-wrap">
+            <table class="held-table">
+              <thead>
+                <tr>
+                  <th>Account</th>
+                  <th>Started (New York)</th>
+                  <th>Part</th>
+                  <th>Size</th>
+                  <th>Duration</th>
+                  <th>Held since (New York)</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="held-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+<section class="panel diagnostics-panel">
           <div class="section-title">
             <div>
               <h2>System diagnostics</h2>
@@ -270,7 +320,7 @@
         </div>
         <button id="player-close" class="secondary" type="button">Close</button>
       </div>
-      <video id="player-video" controls controlsList="nodownload" disablePictureInPicture playsinline preload="metadata"></video>
+      <video id="recording-video" controls controlsList="nodownload" disablePictureInPicture playsinline preload="metadata"></video>
       <p id="player-error" class="player-error hidden" role="alert"></p>
     </dialog>
   <dialog id="live-dialog" class="player-dialog" aria-labelledby="live-title">

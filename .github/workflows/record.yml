@@ -27,7 +27,7 @@ on:
           - "60"
 permissions:
   actions: write
-  contents: read
+  contents: write
 concurrency:
   group: livevault-record-${{ inputs.host_key }}
   cancel-in-progress: false

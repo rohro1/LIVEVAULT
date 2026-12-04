@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 from record import (
     APIError,
     CaptureStartupError,
+    DriveStorageFullError,
     account_key,
     api_request,
     capture_has_data,
@@ -199,6 +200,42 @@ class RecorderTests(unittest.TestCase):
                 verified,
             ),
         )
+
+    def test_drive_storage_full_holds_the_part_in_github_instead_of_failing(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            segment = directory / "part_001.ts"
+            segment.write_bytes(b"stream data")
+
+            def convert_segment(command, **_kwargs):
+                Path(command[-1]).write_bytes(b"mp4 data")
+                return Mock(returncode=0)
+
+            with patch("record.subprocess.run", side_effect=convert_segment), patch(
+                "record.probe_duration", return_value=30
+            ), patch(
+                "record.drive_upload",
+                side_effect=DriveStorageFullError("All configured Drives are full"),
+            ), patch("record.held_upload", return_value="held_" + "a" * 24) as held, patch(
+                "record.notify_dashboard"
+            ) as notify:
+                next_part = upload_segments(
+                    directory, "alice", "room", "20261108_120000", 1, True
+                )
+            segment_exists = segment.exists()
+
+        self.assertEqual(next_part, 2)
+        held.assert_called_once_with(
+            Path(temp_dir) / "part_001.mp4",
+            "alice_room_20261108_120000_part001.mp4",
+            "alice",
+            "room",
+            "20261108_120000",
+            1,
+            30,
+        )
+        notify.assert_not_called()
+        self.assertFalse(segment_exists)
 
     def test_drive_chunk_retries_a_transient_gateway_error(self):
         with tempfile.TemporaryDirectory() as temp_dir:

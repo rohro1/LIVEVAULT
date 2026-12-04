@@ -441,7 +441,7 @@ async function queueManualMonitor(env, username = null) {
   await dispatchMonitor(env, username);
 }
 
-async function dispatchDriveMaintenance(env, action, driveId = null) {
+async function dispatchDriveMaintenance(env, action, driveId = null, mode = null) {
   const response = await githubRequest(
     env,
     "/actions/workflows/drive-admin.yml/dispatches",
@@ -451,6 +451,7 @@ async function dispatchDriveMaintenance(env, action, driveId = null) {
       inputs: {
         action,
         ...(driveId ? { drive_id: driveId } : {}),
+        ...(mode ? { transfer_mode: mode } : {}),
       },
     },
   );
@@ -1063,70 +1064,6 @@ async function relayLive(request, env, rawUsername) {
 }
 
 // LIVEVAULT:day-player
-let driveTokenCache = { value: "", expiresAt: 0 };
-
-async function driveAccessToken(env) {
-  if (driveTokenCache.value && Date.now() < driveTokenCache.expiresAt - 60_000) {
-    return driveTokenCache.value;
-  }
-  if (!env.DRIVE_CLIENT_ID || !env.DRIVE_CLIENT_SECRET || !env.DRIVE_REFRESH_TOKEN) {
-    throw new HttpError(
-      503,
-      "Drive playback is not configured; add DRIVE_CLIENT_ID, DRIVE_CLIENT_SECRET and DRIVE_REFRESH_TOKEN as Cloudflare Pages secrets",
-    );
-  }
-  const response = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: env.DRIVE_CLIENT_ID,
-      client_secret: env.DRIVE_CLIENT_SECRET,
-      refresh_token: env.DRIVE_REFRESH_TOKEN,
-      grant_type: "refresh_token",
-    }),
-  });
-  if (!response.ok) throw new HttpError(502, `Google OAuth refresh failed (HTTP ${response.status})`);
-  const data = await response.json();
-  if (!data.access_token) throw new HttpError(502, "Google OAuth response had no access token");
-  driveTokenCache = {
-    value: data.access_token,
-    expiresAt: Date.now() + Number(data.expires_in || 3600) * 1000,
-  };
-  return driveTokenCache.value;
-}
-
-async function streamRecording(request, env, driveId) {
-  const recording = await env.DB.prepare(
-    "SELECT drive_id FROM recordings WHERE drive_id = ?",
-  ).bind(driveId).first();
-  if (!recording) throw new HttpError(404, "Recording was not found");
-  const accessToken = await driveAccessToken(env);
-  const upstreamHeaders = { Authorization: `Bearer ${accessToken}`, "Accept-Encoding": "identity" };
-  const range = request.headers.get("Range");
-  if (range && /^bytes=\d*-\d*$/.test(range)) upstreamHeaders.Range = range;
-  const upstream = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?alt=media&supportsAllDrives=true`,
-    { headers: upstreamHeaders },
-  );
-  if (upstream.status === 401) driveTokenCache = { value: "", expiresAt: 0 };
-  if (![200, 206, 416].includes(upstream.status)) {
-    throw new HttpError(502, `Google Drive playback failed (HTTP ${upstream.status})`);
-  }
-  const headers = new Headers({
-    "Content-Type": "video/mp4",
-    "Accept-Ranges": "bytes",
-    "Cache-Control": "private, max-age=300",
-  });
-  for (const name of ["Content-Length", "Content-Range"]) {
-    const value = upstream.headers.get(name);
-    if (value) headers.set(name, value);
-  }
-  return new Response(request.method === "HEAD" ? null : upstream.body, {
-    status: upstream.status,
-    headers,
-  });
-}
-
 function newYorkDateOf(value) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return null;
@@ -1224,6 +1161,247 @@ async function playDay(env, searchParams) {
   });
 }
 
+// LIVEVAULT:held-uploads
+const HELD_ID = /^held_[0-9a-f]{24}$/;
+let heldTableReady = false;
+
+async function ensureHeldTable(env) {
+  if (heldTableReady) return;
+  await env.DB.batch([
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS held_recordings (
+        id TEXT PRIMARY KEY,
+        object_key TEXT NOT NULL,
+        username TEXT NOT NULL,
+        room_id TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        part_number INTEGER NOT NULL,
+        filename TEXT NOT NULL,
+        file_size INTEGER NOT NULL,
+        duration_seconds REAL NOT NULL DEFAULT 0,
+        reason TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )`,
+    ),
+    env.DB.prepare(
+      "CREATE INDEX IF NOT EXISTS held_recordings_created_at_idx ON held_recordings(created_at DESC)",
+    ),
+  ]);
+  heldTableReady = true;
+}
+
+function heldRegistration(body) {
+  const username = trackedUsername(body.username);
+  if (typeof body.id !== "string" || !HELD_ID.test(body.id)) {
+    throw new HttpError(400, "Held recording ID is invalid");
+  }
+  if (typeof body.room_id !== "string" || !/^[A-Za-z0-9_.-]{1,100}$/.test(body.room_id)) {
+    throw new HttpError(400, "Held recording room is invalid");
+  }
+  if (typeof body.started_at !== "string" || !/^\d{8}_\d{6}$/.test(body.started_at)) {
+    throw new HttpError(400, "Held recording start time is invalid");
+  }
+  if (!Number.isInteger(body.part_number) || body.part_number < 1) {
+    throw new HttpError(400, "Held recording part number is invalid");
+  }
+  if (typeof body.filename !== "string" || !/^[A-Za-z0-9._-]{1,200}\.mp4$/.test(body.filename)) {
+    throw new HttpError(400, "Held recording filename is invalid");
+  }
+  if (typeof body.duration_seconds !== "number" || !Number.isFinite(body.duration_seconds) ||
+      body.duration_seconds <= 0) {
+    throw new HttpError(400, "Held recording duration is invalid");
+  }
+  if (!Number.isSafeInteger(body.asset_id) || body.asset_id < 1 ||
+      !Number.isSafeInteger(body.file_size) || body.file_size < 1) {
+    throw new HttpError(400, "Held recording file reference is invalid");
+  }
+  return {
+    id: body.id,
+    username,
+    room_id: body.room_id,
+    started_at: body.started_at,
+    part_number: body.part_number,
+    filename: body.filename,
+    duration_seconds: body.duration_seconds,
+    asset_id: body.asset_id,
+    file_size: body.file_size,
+    reason: typeof body.reason === "string" ? body.reason.slice(0, 100) : "Google Drive storage full",
+  };
+}
+
+async function listHeld(env, includeAsset = false) {
+  const rows = await env.DB.prepare(
+    `SELECT id, object_key AS asset_id, username, room_id, started_at, part_number, filename,
+            file_size, duration_seconds, reason, created_at
+     FROM held_recordings ORDER BY created_at DESC`,
+  ).all();
+  return (rows.results || []).map((row) => {
+    if (includeAsset) return row;
+    const { asset_id: _hidden, ...rest } = row;
+    return rest;
+  });
+}
+
+async function heldStorageStatus(env, held) {
+  const sizes = held.map((item) => Number(item.file_size)).filter(Number.isFinite);
+  const storage = {
+    status: "not_configured",
+    used_bytes: sizes.reduce((sum, size) => sum + size, 0),
+    item_count: held.length,
+    largest_file_bytes: sizes.reduce((largest, size) => Math.max(largest, size), 0),
+    max_asset_bytes: 2 * 1024 ** 3 - 1,
+    total_limit_bytes: null,
+    repository_private: null,
+    message: "Configure GITHUB_PAT and GITHUB_REPOSITORY to enable GitHub storage.",
+  };
+  if (!env.GITHUB_PAT || !env.GITHUB_REPOSITORY) return storage;
+  try {
+    const response = await githubRequest(env, "", "GET");
+    const repository = await response.json();
+    storage.status = repository.private === true ? "connected" : "error";
+    storage.repository_private = repository.private === true;
+    storage.message = repository.private === true
+      ? "GitHub repository is reachable. GitHub does not expose a total release-storage quota."
+      : "GitHub video storage requires a private repository. Make this repository private before storing videos.";
+  } catch (error) {
+    storage.status = "error";
+    storage.message = error instanceof Error
+      ? error.message
+      : "GitHub storage could not be checked.";
+  }
+  return storage;
+}
+
+async function deleteHeldRow(env, id) {
+  const row = await env.DB.prepare(
+    "SELECT username, filename FROM held_recordings WHERE id = ?",
+  ).bind(id).first();
+  if (!row) return false;
+  await env.DB.prepare("DELETE FROM held_recordings WHERE id = ?").bind(id).run();
+  await addActivity(env, row.username, `Held recording ${row.filename} removed from GitHub storage`);
+  return true;
+}
+
+async function internalHeldRoute(request, env, path) {
+  await ensureHeldTable(env);
+  const method = request.method;
+  if (path === "/api/internal/held" && method === "GET") {
+    return json({ held: await listHeld(env, true) });
+  }
+  if (path === "/api/internal/held/register" && method === "POST") {
+    const held = heldRegistration(await readJson(request));
+    await env.DB.prepare(
+      `INSERT OR REPLACE INTO held_recordings
+       (id, object_key, username, room_id, started_at, part_number, filename, file_size,
+        duration_seconds, reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      held.id, String(held.asset_id), held.username, held.room_id, held.started_at,
+      held.part_number, held.filename, held.file_size, held.duration_seconds, held.reason,
+    ).run();
+    await addActivity(env, held.username, `Drive storage full; held ${held.filename} in GitHub storage`);
+    return json({ ok: true }, 201);
+  }
+  const match = path.match(/^\/api\/internal\/held\/(held_[0-9a-f]{24})$/);
+  if (match && method === "DELETE") {
+    return (await deleteHeldRow(env, match[1]))
+      ? json({ ok: true })
+      : json({ ok: true, skipped: true }, 202);
+  }
+  return null;
+}
+
+async function streamHeld(request, env, id) {
+  const row = await env.DB.prepare(
+    "SELECT object_key FROM held_recordings WHERE id = ?",
+  ).bind(id).first();
+  if (!row) throw new HttpError(404, "Held recording was not found");
+  if (!env.GITHUB_PAT || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(env.GITHUB_REPOSITORY || "")) {
+    throw new HttpError(503, "GitHub integration is not configured");
+  }
+  const first = await fetch(
+    `https://api.github.com/repos/${env.GITHUB_REPOSITORY}/releases/assets/${encodeURIComponent(row.object_key)}`,
+    {
+      redirect: "manual",
+      headers: {
+        Authorization: `Bearer ${env.GITHUB_PAT}`,
+        Accept: "application/octet-stream",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "LIVEVAULT-dashboard",
+      },
+    },
+  );
+  const location = first.headers.get("Location");
+  if (![301, 302, 303, 307, 308].includes(first.status) || !location) {
+    throw new HttpError(
+      502,
+      `GitHub could not provide the held file (HTTP ${first.status}). The GITHUB_PAT needs the "Contents: Read" permission to play held recordings.`,
+    );
+  }
+  const range = request.headers.get("Range");
+  const upstream = await fetch(location, {
+    headers: range && /^bytes=\d*-\d*$/.test(range) ? { Range: range } : {},
+  });
+  if (![200, 206, 416].includes(upstream.status)) {
+    throw new HttpError(502, `GitHub download failed (HTTP ${upstream.status})`);
+  }
+  const headers = new Headers({
+    "Content-Type": "video/mp4",
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "private, max-age=300",
+  });
+  for (const name of ["Content-Length", "Content-Range"]) {
+    const value = upstream.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  return new Response(request.method === "HEAD" ? null : upstream.body, {
+    status: upstream.status,
+    headers,
+  });
+}
+
+async function heldSessionRoute(request, env, path) {
+  await ensureHeldTable(env);
+  const method = request.method;
+  if (path === "/api/held" && method === "GET") {
+    const held = await listHeld(env);
+    return json({ held, storage: await heldStorageStatus(env, held) });
+  }
+  if (path === "/api/held/copy-all" && method === "POST") {
+    requireSameOrigin(request);
+    await dispatchDriveMaintenance(env, "held-to-drive", null, "copy");
+    return json({ ok: true, queued: true }, 202);
+  }
+  if (path === "/api/held/move-all" && method === "POST") {
+    requireSameOrigin(request);
+    await dispatchDriveMaintenance(env, "held-to-drive", null, "move");
+    return json({ ok: true, queued: true }, 202);
+  }
+  const match = path.match(/^\/api\/held\/(held_[0-9a-f]{24})(?:\/(stream|copy|move))?$/);
+  if (!match) return null;
+  const id = match[1];
+  const action = match[2] || "";
+  if (action === "stream" && (method === "GET" || method === "HEAD")) {
+    return streamHeld(request, env, id);
+  }
+  const exists = async () => Boolean(await env.DB.prepare(
+    "SELECT id FROM held_recordings WHERE id = ?",
+  ).bind(id).first());
+  if ((action === "copy" || action === "move") && method === "POST") {
+    requireSameOrigin(request);
+    if (!(await exists())) throw new HttpError(404, "Held recording was not found");
+    await dispatchDriveMaintenance(env, "held-to-drive", id, action);
+    return json({ ok: true, queued: true }, 202);
+  }
+  if (action === "" && method === "DELETE") {
+    requireSameOrigin(request);
+    if (!(await exists())) throw new HttpError(404, "Held recording was not found");
+    await dispatchDriveMaintenance(env, "held-delete", id);
+    return json({ ok: true, queued: true }, 202);
+  }
+  return null;
+}
+
 async function handle(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -1307,7 +1485,9 @@ async function handle(request, env) {
     await internalAuthorized(request, env);
     const driveId = decodeURIComponent(path.slice("/api/internal/recordings/".length));
     const recording = await env.DB.prepare(
-      "SELECT drive_id, filename, drive_account FROM recordings WHERE drive_id = ?",
+      `SELECT drive_id, username, room_id, started_at, part_number, filename, file_size,
+              duration_seconds, drive_account
+       FROM recordings WHERE drive_id = ?`,
     ).bind(driveId).first();
     if (!recording) throw new HttpError(404, "Recording was not found");
     return json(recording);
@@ -1322,6 +1502,11 @@ async function handle(request, env) {
     await env.DB.prepare("DELETE FROM recordings WHERE drive_id = ?").bind(driveId).run();
     await addActivity(env, recording.username, `Deleted recording ${recording.filename}`);
     return json({ ok: true });
+  }
+  if (path.startsWith("/api/internal/held")) {
+    await internalAuthorized(request, env);
+    const heldResult = await internalHeldRoute(request, env, path);
+    if (heldResult) return heldResult;
   }
   if (path === "/api/internal/status" && request.method === "POST") {
     return internalStatus(request, env);
@@ -1399,15 +1584,19 @@ async function handle(request, env) {
     throw new HttpError(401, "Please log in");
   }
 
-  const streamMatch = path.match(/^\/api\/stream\/([A-Za-z0-9_-]{10,200})$/);
-  if (streamMatch && (request.method === "GET" || request.method === "HEAD")) {
-    return streamRecording(request, env, streamMatch[1]);
+  const legacyStreamMatch = path.match(/^\/api\/stream\/([A-Za-z0-9_-]{10,200})$/);
+  if (legacyStreamMatch && (request.method === "GET" || request.method === "HEAD")) {
+    return streamRecording(request, env, legacyStreamMatch[1]);
   }
   if (path === "/api/play/days" && request.method === "GET") {
     return playDays(env, url.searchParams);
   }
   if (path === "/api/play/day" && request.method === "GET") {
     return playDay(env, url.searchParams);
+  }
+  if (path.startsWith("/api/held")) {
+    const heldResult = await heldSessionRoute(request, env, path);
+    if (heldResult) return heldResult;
   }
   if (path === "/api/diagnostics" && request.method === "GET") {
     return diagnostics(env);
@@ -1652,6 +1841,27 @@ async function handle(request, env) {
     ).bind(driveId).first();
     if (!recording) throw new HttpError(404, "Recording was not found");
     await dispatchDriveMaintenance(env, "delete", driveId);
+    return json({ ok: true, queued: true }, 202);
+  }
+  const transferToGitHub = path.match(
+    /^\/api\/recordings\/([A-Za-z0-9_-]{10,200})\/transfer-to-github$/,
+  );
+  if (transferToGitHub && request.method === "POST") {
+    requireSameOrigin(request);
+    const body = await readJson(request);
+    if (body.mode !== "copy" && body.mode !== "move") {
+      throw new HttpError(400, "Transfer mode must be copy or move");
+    }
+    const recording = await env.DB.prepare(
+      "SELECT drive_id FROM recordings WHERE drive_id = ?",
+    ).bind(transferToGitHub[1]).first();
+    if (!recording) throw new HttpError(404, "Recording was not found");
+    await dispatchDriveMaintenance(
+      env,
+      "drive-to-github",
+      transferToGitHub[1],
+      body.mode,
+    );
     return json({ ok: true, queued: true }, 202);
   }
   if (path === "/api/drive-storage/refresh" && request.method === "POST") {

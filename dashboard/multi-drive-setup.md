@@ -17,3 +17,11 @@ The recorder tries accounts in the configured order. For multiple Drives, it kee
 The dashboard's **Drive storage** panel shows the latest successful usage for each configured account and any account-specific refresh error. Use **Refresh storage** to queue an update. Existing recordings are assigned to `drive1`; new recording rows show their destination Drive account. Bulk account pause/resume is available beside **Check all now**.
 
 The code change does not add or authorize household Google accounts by itself: configure `DRIVE_ACCOUNTS` with valid tokens before expecting those destinations to accept uploads.
+
+## 4. Use GitHub as a second video store
+
+When every configured Drive reports that it is out of space, the recorder stores that finished video in the repository's unpublished `LIVEVAULT held recordings` draft release. The repository must remain private, and that release must not be published. The `record` and `drive-admin` workflows need `contents: write`; this version configures those workflow permissions.
+
+The dashboard's **Held uploads (GitHub storage)** section lists videos in GitHub and reports the tracked total. GitHub does not expose a total release-storage quota or free-space value, so the bar shows the largest video against GitHub's per-file upload limit instead of inventing an available-space percentage. The dashboard `GITHUB_PAT` needs repository access to report status and `Contents: Read` to play GitHub-stored videos.
+
+Use **Copy to Drive** or **Copy to GitHub** to keep both copies. Use the corresponding **Move** action to remove the source only after the destination upload is verified. Items that do not fit remain at the source. GitHub release assets have a per-file size limit below 2 GiB; larger video parts cannot be held there.

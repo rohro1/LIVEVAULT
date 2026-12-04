@@ -9,20 +9,26 @@ import tempfile
 import urllib.parse
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from record import (
     APIError,
     DRIVE_API,
     DRIVE_FOLDER_MIME,
+    GitHubStorageError,
     NetworkError,
     api_request,
     drive_accounts,
     drive_children,
     drive_folders,
+    drive_upload,
     ensure_drive_folder,
+    held_upload,
+    notify_dashboard,
     recording_folder_id,
     refresh_token,
 )
+from github_storage import delete_release_asset, download_release_asset
 
 
 def dashboard_request(path, method="GET", body=None):
@@ -47,7 +53,7 @@ def dashboard_request(path, method="GET", body=None):
 
 def drive_file(file_id, token):
     query = urllib.parse.urlencode({
-        "fields": "id,name,mimeType,trashed,parents,videoMediaMetadata",
+        "fields": "id,name,mimeType,size,trashed,parents,videoMediaMetadata",
         "supportsAllDrives": "true",
     })
     url = f"{DRIVE_API}/files/{urllib.parse.quote(file_id, safe='')}?{query}"
@@ -584,6 +590,174 @@ def delete_recording(file_id, token):
     print(f"RESULT: recording deleted from Google Drive and dashboard: {record['filename']}")
 
 
+def download_drive_recording(file_id, token, destination):
+    query = urllib.parse.urlencode({"alt": "media", "supportsAllDrives": "true"})
+    request = urllib.request.Request(
+        f"{DRIVE_API}/files/{urllib.parse.quote(file_id, safe='')}?{query}",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "LIVEVAULT/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=1800) as response:
+            with open(destination, "wb") as target:
+                while chunk := response.read(1024 * 1024):
+                    target.write(chunk)
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(
+            f"Google Drive video download failed (HTTP {error.code})"
+        ) from None
+    except urllib.error.URLError as error:
+        raise RuntimeError(
+            f"Google Drive video download failed ({error.reason.__class__.__name__})"
+        ) from None
+
+
+def transfer_drive_recording_to_github(file_id, mode):
+    if mode not in {"copy", "move"}:
+        raise ValueError("Transfer mode must be copy or move")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", file_id):
+        raise ValueError("Invalid Google Drive file ID")
+    recording = dashboard_request(
+        "/api/internal/recordings/" + urllib.parse.quote(file_id, safe="")
+    )
+    if recording.get("drive_id") != file_id:
+        raise RuntimeError("Dashboard recording did not match the requested Drive file")
+    account_name = recording.get("drive_account") or "drive1"
+    account = next(
+        (candidate for candidate in drive_accounts() if candidate["name"] == account_name),
+        None,
+    )
+    if not account:
+        raise RuntimeError(f"Drive account {account_name} is not configured")
+    token = refresh_token(account)
+    metadata = drive_file(file_id, token)
+    if (
+        metadata.get("id") != file_id
+        or metadata.get("name") != recording.get("filename")
+        or metadata.get("trashed", False)
+    ):
+        raise RuntimeError("Google Drive file did not match its dashboard recording")
+    try:
+        expected_size = int(metadata.get("size", 0))
+    except (TypeError, ValueError):
+        expected_size = 0
+    if expected_size <= 0:
+        raise RuntimeError("Google Drive did not report a valid video size")
+
+    with tempfile.TemporaryDirectory(prefix="livevault-drive-to-github-") as temp_dir:
+        path = Path(temp_dir) / recording["filename"]
+        download_drive_recording(file_id, token, path)
+        if path.stat().st_size != expected_size:
+            raise RuntimeError("Downloaded Drive video size did not match its metadata")
+        held_upload(
+            path,
+            recording["filename"],
+            recording["username"],
+            recording["room_id"],
+            recording["started_at"],
+            recording["part_number"],
+            float(recording["duration_seconds"]),
+            reason="Copied from Google Drive",
+        )
+
+    if mode == "move":
+        delete_recording(file_id, token)
+    print(f"RESULT: recording transferred from Drive to GitHub ({mode})")
+
+
+def transfer_held_recordings_to_drive(held_id=None, mode="move"):
+    if mode not in {"copy", "move"}:
+        raise ValueError("Transfer mode must be copy or move")
+    if held_id is not None and not re.fullmatch(r"held_[0-9a-f]{24}", held_id):
+        raise ValueError("Invalid held recording ID")
+    items = dashboard_request("/api/internal/held").get("held", [])
+    if held_id:
+        items = [item for item in items if item.get("id") == held_id]
+        if not items:
+            print("RESULT: held recording no longer exists")
+            return
+    transferred = 0
+    failed = 0
+    for item in items:
+        try:
+            asset_id = int(item["asset_id"])
+            with tempfile.TemporaryDirectory(prefix="livevault-held-to-drive-") as temp_dir:
+                path = Path(temp_dir) / item["filename"]
+                download_release_asset(asset_id, path)
+                if path.stat().st_size != item["file_size"]:
+                    raise RuntimeError("Downloaded GitHub video size did not match")
+                verified = drive_upload(
+                    path, item["filename"], item["username"], item["started_at"]
+                )
+                notify_dashboard(
+                    item["username"],
+                    item["room_id"],
+                    item["started_at"],
+                    item["part_number"],
+                    item["filename"],
+                    item["duration_seconds"],
+                    verified,
+                )
+        except (
+            APIError,
+            GitHubStorageError,
+            KeyError,
+            NetworkError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as error:
+            failed += 1
+            print(f"WARNING: could not transfer {item.get('filename', 'held video')}: {error}")
+            continue
+
+        if mode == "move":
+            try:
+                delete_release_asset(asset_id)
+            except GitHubStorageError as error:
+                failed += 1
+                print(
+                    f"WARNING: Drive upload succeeded but GitHub copy remains for "
+                    f"{item['filename']}: {error}"
+                )
+                continue
+            dashboard_request(
+                "/api/internal/held/" + urllib.parse.quote(item["id"], safe=""),
+                method="DELETE",
+            )
+        transferred += 1
+        print(f"RESULT: transferred {item['filename']} from GitHub to Drive ({mode})")
+    still_held = len(items) if mode == "copy" else len(items) - transferred
+    print(
+        f"RESULT: GitHub-to-Drive transfer complete; transferred={transferred}; "
+        f"failed={failed}; still_held={still_held}"
+    )
+    if failed:
+        raise RuntimeError(
+            f"{failed} held recording(s) could not be fully transferred; "
+            "see warnings above"
+        )
+
+
+def delete_held_recording(held_id):
+    if not re.fullmatch(r"held_[0-9a-f]{24}", held_id):
+        raise ValueError("Invalid held recording ID")
+    items = dashboard_request("/api/internal/held").get("held", [])
+    item = next((candidate for candidate in items if candidate.get("id") == held_id), None)
+    if item is None:
+        print("RESULT: held recording no longer exists")
+        return
+    delete_release_asset(int(item["asset_id"]))
+    dashboard_request(
+        "/api/internal/held/" + urllib.parse.quote(held_id, safe=""),
+        method="DELETE",
+    )
+    print(f"RESULT: held recording deleted: {item['filename']}")
+
+
 def fetch_storage_usage(token, account_name):
     status, _, raw = api_request(
         f"{DRIVE_API}/about?fields=storageQuota,user(displayName,emailAddress)",
@@ -656,6 +830,16 @@ def main():
         raise RuntimeError("Usage: drive_admin.py ACTION [DRIVE_ID]")
     action = sys.argv[1]
     drive_id = sys.argv[2] if len(sys.argv) == 3 else ""
+    transfer_mode = os.environ.get("TRANSFER_MODE", "move")
+    if action == "held-delete" and drive_id:
+        delete_held_recording(drive_id)
+        return
+    if action == "held-to-drive":
+        transfer_held_recordings_to_drive(drive_id or None, transfer_mode)
+        return
+    if action == "drive-to-github" and drive_id:
+        transfer_drive_recording_to_github(drive_id, transfer_mode)
+        return
     accounts = drive_accounts()
     accounts_by_name = {account["name"]: account for account in accounts}
     if action == "delete" and drive_id:

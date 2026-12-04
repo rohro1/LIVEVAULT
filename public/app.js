@@ -14,6 +14,17 @@ const backfillDurationsButton = document.querySelector("#backfill-durations");
 const organizeRecordingsButton = document.querySelector("#organize-recordings");
 const refreshStorageButton = document.querySelector("#refresh-storage");
 const recordingsRefreshButton = document.querySelector("#refresh");
+const heldBody = document.querySelector("#held-body");
+const heldSummary = document.querySelector("#held-summary");
+const heldMoveAll = document.querySelector("#held-move-all");
+const heldCopyAll = document.querySelector("#held-copy-all");
+const heldRefresh = document.querySelector("#held-refresh");
+const githubStorageCard = document.querySelector("#github-storage-card");
+const githubStorageStatus = document.querySelector("#github-storage-status");
+const githubStorageFill = document.querySelector("#github-storage-fill");
+const githubStorageUsed = document.querySelector("#github-storage-used");
+const githubStorageLargest = document.querySelector("#github-storage-largest");
+const githubStorageDetail = document.querySelector("#github-storage-detail");
 const recordingFilters = [...document.querySelectorAll("[data-recording-filter]")];
 const recordingCount = document.querySelector("#recording-count");
 const recordingsPageLabel = document.querySelector("#recordings-page");
@@ -22,6 +33,7 @@ const recordingFilterAccount = document.querySelector("#recording-filter-account
 const recordingFilterDriveAccount = document.querySelector("#recording-filter-drive-account");
 let cachedDiagnostics = null;
 let diagnosticsFetchedAt = 0;
+let heldItems = [];
 let recordingsRequestId = 0;
 let recordingFilterTimer = null;
 let recordingPageState = { page: 1, pages: 0, total: 0 };
@@ -380,6 +392,21 @@ function renderRecordings(data) {
     driveAccountCell.textContent = recording.drive_account || "drive1";
     row.append(driveAccountCell);
     const actionsCell = document.createElement("td");
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+    for (const [action, label, style] of [
+      ["copy-recording-to-github", "Copy to GitHub", "secondary"],
+      ["move-recording-to-github", "Move to GitHub", "secondary"],
+    ]) {
+      const transfer = document.createElement("button");
+      transfer.className = style;
+      transfer.type = "button";
+      transfer.textContent = label;
+      transfer.dataset.action = action;
+      transfer.dataset.driveId = recording.drive_id;
+      transfer.dataset.filename = recording.filename;
+      actions.append(transfer);
+    }
     const remove = document.createElement("button");
     remove.className = "danger";
     remove.type = "button";
@@ -387,7 +414,8 @@ function renderRecordings(data) {
     remove.dataset.action = "delete-recording";
     remove.dataset.driveId = recording.drive_id;
     remove.dataset.filename = recording.filename;
-    actionsCell.append(remove);
+    actions.append(remove);
+    actionsCell.append(actions);
     row.append(actionsCell);
     recordingsBody.append(row);
   }
@@ -723,6 +751,98 @@ function renderStorage(response) {
   badge.textContent = STORAGE_TEXT[worst];
 }
 
+function formatHeldStamp(stamp) {
+  return typeof stamp === "string" && stamp.length === 15
+    ? `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)} ${stamp.slice(9, 11)}:${stamp.slice(11, 13)}:${stamp.slice(13, 15)}`
+    : String(stamp || "");
+}
+
+function renderHeld(data) {
+  const held = Array.isArray(data.held) ? data.held : [];
+  heldItems = held;
+  const storage = data.storage || {};
+  const totalBytes = Number(storage.used_bytes) || 0;
+  const largestBytes = Number(storage.largest_file_bytes) || 0;
+  const perFileLimit = Number(storage.max_asset_bytes) || 0;
+  const percent = perFileLimit > 0
+    ? Math.min(100, (largestBytes / perFileLimit) * 100)
+    : 0;
+
+  heldBody.replaceChildren();
+  heldSummary.textContent = held.length
+    ? `${held.length} video(s) stored in GitHub (${formatBytes(totalBytes)}). Copy to Drive to keep both, or move to transfer storage.`
+    : "No videos are currently stored in GitHub.";
+  heldCopyAll.disabled = held.length === 0;
+  heldMoveAll.disabled = held.length === 0;
+
+  githubStorageCard.dataset.status = storage.status || "unknown";
+  githubStorageStatus.textContent = {
+    connected: "Connected",
+    error: "Unavailable",
+    not_configured: "Not configured",
+  }[storage.status] || "Unknown";
+  githubStorageUsed.textContent =
+    `${formatBytes(totalBytes)} used across ${Number(storage.item_count) || 0} video(s)`;
+  githubStorageLargest.textContent = largestBytes
+    ? `Largest file: ${formatBytes(largestBytes)} / ${formatBytes(perFileLimit)}`
+    : `Per-file limit: ${formatBytes(perFileLimit)}`;
+  githubStorageFill.style.width = `${percent.toFixed(1)}%`;
+  const track = githubStorageFill.parentElement;
+  track.setAttribute("aria-valuenow", String(Math.round(percent)));
+  githubStorageDetail.textContent = storage.message ||
+    "GitHub does not report a total release-storage quota; free space is not available through its API.";
+
+  if (!held.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 7;
+    cell.className = "empty-state";
+    cell.textContent = "No GitHub-stored videos.";
+    row.append(cell);
+    heldBody.append(row);
+    return;
+  }
+
+  for (const item of held) {
+    const row = document.createElement("tr");
+    row.title = item.reason || "";
+    const part = `part${String(item.part_number).padStart(3, "0")}`;
+    for (const value of [
+      item.username,
+      formatHeldStamp(item.started_at),
+      part,
+      formatBytes(Number(item.file_size)),
+      formatDuration(Number(item.duration_seconds)),
+      formatUploadedTime(item.created_at),
+    ]) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.append(cell);
+    }
+
+    const actionsCell = document.createElement("td");
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+    for (const [action, label, style] of [
+      ["play-held", "Play", "secondary"],
+      ["copy-held-to-drive", "Copy to Drive", "secondary"],
+      ["move-held-to-drive", "Move to Drive", "secondary"],
+      ["delete-held", "Delete", "danger"],
+    ]) {
+      const button = document.createElement("button");
+      button.className = style;
+      button.type = "button";
+      button.textContent = label;
+      button.dataset.action = action;
+      button.dataset.id = item.id;
+      actions.append(button);
+    }
+    actionsCell.append(actions);
+    row.append(actionsCell);
+    heldBody.append(row);
+  }
+}
+
 async function fetchRecordingPage() {
   const requestId = ++recordingsRequestId;
   const data = await api(recordingUrl());
@@ -820,7 +940,7 @@ function renderStorageLegacy(storageResponse) {
 async function loadDashboard(quiet = false) {
   const shouldRefreshDiagnostics = !cachedDiagnostics ||
     Date.now() - diagnosticsFetchedAt >= DIAGNOSTICS_REFRESH_MS;
-  const [accounts, , activity, diagnostics, storage] = await Promise.all([
+  const [accounts, , activity, diagnostics, storage, held] = await Promise.all([
     api("/api/accounts"),
     fetchRecordingPage(),
     api("/api/activity"),
@@ -828,6 +948,7 @@ async function loadDashboard(quiet = false) {
       ? api("/api/diagnostics")
       : Promise.resolve(cachedDiagnostics),
     api("/api/drive-storage"),
+    api("/api/held"),
   ]);
   renderAccounts(accounts.accounts);
   renderActivity(activity.events);
@@ -835,6 +956,7 @@ async function loadDashboard(quiet = false) {
   if (shouldRefreshDiagnostics) diagnosticsFetchedAt = Date.now();
   renderDiagnostics(cachedDiagnostics.diagnostics, activity.events);
   renderStorage(storage);
+  renderHeld(held);
   showDashboard();
   if (!quiet) showNotice("");
 }
@@ -1048,12 +1170,121 @@ organizeRecordingsButton.addEventListener("click", async () => {
   }
 });
 
-recordingsBody.addEventListener("click", async (event) => {
-  const button = event.target.closest("button[data-action='delete-recording']");
+async function transferHeldToDrive(id, mode) {
+  await api(`/api/held/${encodeURIComponent(id)}/${mode}`, {
+    method: "POST",
+    body: "{}",
+  });
+  showNotice(
+    mode === "copy"
+      ? "Copy to Drive queued. The GitHub copy will remain."
+      : "Move to Drive queued. The GitHub copy is removed only after Drive confirms the upload.",
+  );
+}
+
+heldBody.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-action]");
   if (!button) return;
-  if (!window.confirm(`Permanently delete ${button.dataset.filename} from Google Drive and LIVEVAULT?`)) {
+  button.disabled = true;
+  try {
+    if (button.dataset.action === "play-held") {
+      const item = heldItems.find((held) => held.id === button.dataset.id);
+      if (!item) throw new Error("Held video no longer exists");
+      openPlayer({
+        src: `/api/held/${encodeURIComponent(item.id)}/stream`,
+        filename: item.filename,
+        meta: `@${item.username} · started ${formatHeldStamp(item.started_at)} ET · ${formatDuration(Number(item.duration_seconds))} · GitHub storage`,
+      });
+    } else if (button.dataset.action === "copy-held-to-drive" ||
+               button.dataset.action === "move-held-to-drive") {
+      const mode = button.dataset.action === "copy-held-to-drive" ? "copy" : "move";
+      if (!window.confirm(
+        `${mode === "copy" ? "Copy" : "Move"} this video to Google Drive?` +
+        (mode === "copy" ? " The GitHub copy will remain." : " The GitHub copy is removed only after Drive confirms."),
+      )) return;
+      await transferHeldToDrive(button.dataset.id, mode);
+    } else if (button.dataset.action === "delete-held") {
+      if (!window.confirm("Permanently delete this video from GitHub storage? This cannot be undone.")) {
+        return;
+      }
+      await api(`/api/held/${encodeURIComponent(button.dataset.id)}`, { method: "DELETE" });
+      showNotice("GitHub deletion queued. The row disappears after the asset is removed.");
+    }
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+heldCopyAll.addEventListener("click", async () => {
+  if (!window.confirm("Copy all GitHub-stored videos to Drive and keep the GitHub copies?")) return;
+  heldCopyAll.disabled = true;
+  try {
+    await api("/api/held/copy-all", { method: "POST", body: "{}" });
+    showNotice("Copy to Drive queued for all GitHub-stored videos; the GitHub copies will remain.");
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    heldCopyAll.disabled = heldItems.length === 0;
+  }
+});
+
+heldMoveAll.addEventListener("click", async () => {
+  if (!window.confirm("Move all GitHub-stored videos to Drive? The GitHub copies are removed only after Drive confirms each upload.")) return;
+  heldMoveAll.disabled = true;
+  try {
+    await api("/api/held/move-all", { method: "POST", body: "{}" });
+    showNotice("Move to Drive queued for all GitHub-stored videos.");
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    heldMoveAll.disabled = heldItems.length === 0;
+  }
+});
+
+heldRefresh.addEventListener("click", async () => {
+  heldRefresh.disabled = true;
+  try {
+    renderHeld(await api("/api/held"));
+  } catch (error) {
+    heldSummary.textContent = `Could not refresh GitHub videos: ${error.message}`;
+    showNotice(error.message, true);
+  } finally {
+    heldRefresh.disabled = false;
+  }
+});
+
+recordingsBody.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  if (button.dataset.action === "copy-recording-to-github" ||
+      button.dataset.action === "move-recording-to-github") {
+    const mode = button.dataset.action === "copy-recording-to-github" ? "copy" : "move";
+    if (!window.confirm(
+      `${mode === "copy" ? "Copy" : "Move"} ${button.dataset.filename} to GitHub?` +
+      (mode === "copy" ? " The Drive copy will remain." : " The Drive copy is removed only after GitHub confirms."),
+    )) return;
+    button.disabled = true;
+    try {
+      await api(
+        `/api/recordings/${encodeURIComponent(button.dataset.driveId)}/transfer-to-github`,
+        { method: "POST", body: JSON.stringify({ mode }) },
+      );
+      showNotice(
+        mode === "copy"
+          ? "Copy to GitHub queued. The Drive copy will remain."
+          : "Move to GitHub queued. The Drive copy is removed only after GitHub confirms.",
+      );
+    } catch (error) {
+      showNotice(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
     return;
   }
+  if (button.dataset.action !== "delete-recording") return;
+  if (!window.confirm(`Permanently delete ${button.dataset.filename} from Google Drive and LIVEVAULT?`)) return;
   button.disabled = true;
   try {
     await api(`/api/recordings/${encodeURIComponent(button.dataset.driveId)}`, {
@@ -1314,25 +1545,25 @@ window.setInterval(updateRecordingElapsed, 1_000);
 
 // LIVEVAULT in-site player
 const playerDialog = document.querySelector("#player-dialog");
-const playerVideo = document.querySelector("#player-video");
+const recordingVideo = document.querySelector("#recording-video");
 const playerTitle = document.querySelector("#player-title");
 const playerMeta = document.querySelector("#player-meta");
 const playerError = document.querySelector("#player-error");
 
 function stopPlayerMedia() {
-  playerVideo.pause();
-  playerVideo.removeAttribute("src");
-  playerVideo.load();
+  recordingVideo.pause();
+  recordingVideo.removeAttribute("src");
+  recordingVideo.load();
 }
 
-function openPlayer({ driveId, filename, meta, driveUrl }) {
-  const src = `/api/recordings/${encodeURIComponent(driveId)}/stream`;
+function openPlayer({ driveId, src, filename, meta, driveUrl }) {
+  const mediaUrl = src || `/api/recordings/${encodeURIComponent(driveId)}/stream`;
   playerTitle.textContent = filename;
   playerMeta.textContent = meta;
   playerError.classList.add("hidden");
-  playerVideo.src = src;
+  recordingVideo.src = mediaUrl;
   if (!playerDialog.open) playerDialog.showModal();
-  playerVideo.play().catch(() => {});
+  recordingVideo.play().catch(() => {});
 }
 
 recordingsBody.addEventListener("click", (event) => {
@@ -1341,8 +1572,8 @@ recordingsBody.addEventListener("click", (event) => {
   openPlayer(button.dataset);
 });
 
-playerVideo.addEventListener("error", async () => {
-  const src = playerVideo.getAttribute("src");
+recordingVideo.addEventListener("error", async () => {
+  const src = recordingVideo.getAttribute("src");
   if (!src) return;
   let message = "Your browser could not play this recording (it may use a codec your browser does not support).";
   try {
@@ -1373,4 +1604,4 @@ playerDialog.addEventListener("click", (event) => {
 playerDialog.addEventListener("close", stopPlayerMedia);
 
 // LIVEVAULT no right-click on player
-playerVideo.addEventListener("contextmenu", (event) => event.preventDefault());
+recordingVideo.addEventListener("contextmenu", (event) => event.preventDefault());
