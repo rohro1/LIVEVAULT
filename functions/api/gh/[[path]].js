@@ -219,23 +219,6 @@ async function githubRequest(env, repo, path, { method = "GET", body, allow = []
   return response;
 }
 
-async function githubGraphql(env, query, variables) {
-  if (!env.GITHUB_PAT) throw new HttpError(503, "GitHub integration is not configured");
-  const response = await fetch("https://api.github.com/graphql", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${env.GITHUB_PAT}`, "Content-Type": "application/json", "User-Agent": "LIVEVAULT-dashboard" },
-    body: JSON.stringify({ query, variables }),
-  });
-  if (!response.ok) throw new HttpError(502, `GitHub GraphQL failed (HTTP ${response.status})`);
-  const result = await response.json();
-  if (result.errors?.length) throw new HttpError(502, `GitHub GraphQL error: ${String(result.errors[0].message).slice(0, 160)}`);
-  return result.data;
-}
-
-const ASSET_FIELDS = "pageInfo{hasNextPage endCursor} nodes{databaseId name size createdAt downloadUrl}";
-const RELEASES_QUERY = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){releases(first:30,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{id tagName url releaseAssets(first:100){${ASSET_FIELDS}}}}}}`;
-const NODE_QUERY = `query($id:ID!,$after:String){node(id:$id){... on Release{releaseAssets(first:100,after:$after){${ASSET_FIELDS}}}}}`;
-
 function libraryRepository(env) { return env.GITHUB_LIBRARY_REPOSITORY || env.GITHUB_REPOSITORY; }
 
 async function readSyncState(env) {
@@ -261,6 +244,24 @@ const UPSERT_SQL = `INSERT INTO github_recordings
    download_url = excluded.download_url, file_size = excluded.file_size,
    created_at = excluded.created_at, synced_at = excluded.synced_at`;
 
+async function releaseAssets(env, repo, release) {
+  const embedded = release.assets || [];
+  if (embedded.length < 30) return embedded;
+
+  const assets = [];
+  for (let page = 1; ; page++) {
+    const response = await githubRequest(
+      env,
+      repo,
+      `/releases/${release.id}/assets?per_page=100&page=${page}`,
+    );
+    const batch = await response.json();
+    if (!Array.isArray(batch)) throw new HttpError(502, "GitHub returned an invalid release asset list");
+    assets.push(...batch);
+    if (batch.length < 100) return assets;
+  }
+}
+
 async function syncLibrary(env, force = false) {
   const repo = libraryRepository(env);
   const previous = await readSyncState(env);
@@ -268,41 +269,29 @@ async function syncLibrary(env, force = false) {
     return { ok: true, skipped: true, ...previous, synced_at: previous.at };
   }
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo || "")) throw new HttpError(500, "GitHub repository configuration is invalid");
-  const [owner, name] = repo.split("/");
-  let budget = 25, truncated = false, releaseCount = 0, after = null;
+  let releaseCount = 0;
   const assets = [];
-  const collect = (release, nodes) => {
-    for (const asset of nodes || []) {
-      const match = NAME_PATTERN.exec(asset?.name || "");
-      if (!match) continue;
-      assets.push({
-        asset_id: asset.databaseId, release_tag: release.tagName || "", release_url: release.url || "",
-        username: match[1].toLowerCase(), room_id: match[2], started_at: match[3],
-        part_number: Number(match[4]), filename: asset.name, download_url: asset.downloadUrl || "",
-        file_size: Number(asset.size) || 0, created_at: asset.createdAt || new Date().toISOString(),
-      });
-    }
-  };
-  for (;;) {
-    if (budget-- <= 0) { truncated = true; break; }
-    const data = await githubGraphql(env, RELEASES_QUERY, { owner, name, after });
-    const connection = data?.repository?.releases;
-    if (!connection) throw new HttpError(502, "GitHub repository or its releases were not found");
-    for (const release of connection.nodes) {
+  for (let page = 1; ; page++) {
+    const response = await githubRequest(env, repo, `/releases?per_page=100&page=${page}`);
+    const releases = await response.json();
+    if (!Array.isArray(releases)) throw new HttpError(502, "GitHub returned an invalid release list");
+    for (const release of releases) {
       releaseCount++;
-      collect(release, release.releaseAssets.nodes);
-      let info = release.releaseAssets.pageInfo;
-      while (info.hasNextPage) {
-        if (budget-- <= 0) { truncated = true; break; }
-        const more = await githubGraphql(env, NODE_QUERY, { id: release.id, after: info.endCursor });
-        const page = more?.node?.releaseAssets;
-        if (!page) break;
-        collect(release, page.nodes);
-        info = page.pageInfo;
+      const releaseTag = release.tag_name || "";
+      const releaseUrl = release.html_url || "";
+      for (const asset of await releaseAssets(env, repo, release)) {
+        const match = NAME_PATTERN.exec(asset?.name || "");
+        if (!match || asset.state !== "uploaded") continue;
+        assets.push({
+          asset_id: Number(asset.id), release_tag: releaseTag, release_url: releaseUrl,
+          username: match[1].toLowerCase(), room_id: match[2], started_at: match[3],
+          part_number: Number(match[4]), filename: asset.name,
+          download_url: asset.browser_download_url || "",
+          file_size: Number(asset.size) || 0, created_at: asset.created_at || new Date().toISOString(),
+        });
       }
     }
-    if (!connection.pageInfo.hasNextPage) break;
-    after = connection.pageInfo.endCursor;
+    if (releases.length < 100) break;
   }
   const syncedAt = new Date().toISOString();
   const statements = [];
@@ -315,13 +304,13 @@ async function syncLibrary(env, force = false) {
        WHERE r.filename = github_recordings.filename AND r.duration_seconds > 0 LIMIT 1)
      WHERE duration_seconds <= 0 AND EXISTS (
        SELECT 1 FROM recordings r WHERE r.filename = github_recordings.filename AND r.duration_seconds > 0)`));
-  if (!truncated) statements.push(env.DB.prepare("DELETE FROM github_recordings WHERE synced_at < ?").bind(syncedAt));
+  statements.push(env.DB.prepare("DELETE FROM github_recordings WHERE synced_at < ?").bind(syncedAt));
   statements.push(env.DB.prepare(
     `INSERT INTO dashboard_settings (key, value) VALUES (?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-  ).bind(SYNC_KEY, JSON.stringify({ at: syncedAt, truncated, assets: assets.length, releases: releaseCount, repository: repo })));
+  ).bind(SYNC_KEY, JSON.stringify({ at: syncedAt, truncated: false, assets: assets.length, releases: releaseCount, repository: repo })));
   for (let i = 0; i < statements.length; i += 50) await env.DB.batch(statements.slice(i, i + 50));
-  return { ok: true, synced_at: syncedAt, truncated, assets: assets.length, releases: releaseCount };
+  return { ok: true, synced_at: syncedAt, truncated: false, assets: assets.length, releases: releaseCount };
 }
 
 async function listLibrary(request, env) {

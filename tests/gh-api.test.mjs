@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+
+globalThis.crypto ??= webcrypto;
 
 const source = await readFile(new URL("../functions/api/gh/[[path]].js", import.meta.url), "utf8");
 const { onRequest } = await import(
@@ -36,6 +39,23 @@ function createDatabase() {
   };
 }
 
+async function sessionCookie(secret) {
+  const expires = Math.floor(Date.now() / 1000) + 3600;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(`lv1:${expires}`),
+  );
+  return `lv_session=${expires}.${Buffer.from(signature).toString("base64url")}`;
+}
+
 test("indexes already-present GitHub assets received in batches", async () => {
   const DB = createDatabase();
   const assets = [53, 54].map((assetId) => ({
@@ -64,4 +84,69 @@ test("indexes already-present GitHub assets received in batches", async () => {
   const registrations = DB.batches.at(-1).filter(({ sql }) => sql.includes("INSERT INTO github_recordings"));
   assert.equal(registrations.length, 2);
   assert.deepEqual(registrations.map(({ bindings }) => bindings[0]), [53, 54]);
+});
+
+test("syncs every release asset through paginated GitHub REST endpoints", async () => {
+  const DB = createDatabase();
+  const sessionSecret = "test-session-secret";
+  const token = await sessionCookie(sessionSecret);
+  const releases = [{
+    id: 41,
+    tag_name: "recordings-alice-2026-12-d1",
+    html_url: "https://github.com/example/videos/releases/tag/recordings-alice-2026-12-d1",
+    assets: Array.from({ length: 30 }, (_, index) => ({ id: index + 1 })),
+  }];
+  const makeAsset = (part) => ({
+    id: part + 100,
+    name: `alice_123_20261201_010203_part${String(part).padStart(3, "0")}.mp4`,
+    size: 1024,
+    state: "uploaded",
+    browser_download_url: `https://github.com/example/videos/releases/download/asset-${part}.mp4`,
+    created_at: "2026-12-01T06:02:03Z",
+  });
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = new URL(input);
+    requests.push(url.toString());
+    if (url.pathname.endsWith("/releases")) return Response.json(releases);
+    if (url.pathname.endsWith("/releases/41/assets")) {
+      return Response.json(url.searchParams.get("page") === "1"
+        ? Array.from({ length: 100 }, (_, index) => makeAsset(index + 1))
+        : [makeAsset(101)]);
+    }
+    throw new Error(`Unexpected GitHub request: ${url}`);
+  };
+
+  try {
+    const response = await onRequest({
+      request: new Request("https://dashboard.example/api/gh/library/sync", {
+        method: "POST",
+        headers: {
+          Origin: "https://dashboard.example",
+          Cookie: token,
+        },
+        body: "{}",
+      }),
+      env: {
+        DB,
+        DASHBOARD_SESSION_SECRET: sessionSecret,
+        GITHUB_PAT: "github-token",
+        GITHUB_REPOSITORY: "example/videos",
+      },
+    });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json().then(({ assets, releases: count, truncated }) => ({
+      assets,
+      releases: count,
+      truncated,
+    })), { assets: 101, releases: 1, truncated: false });
+    assert.equal(requests.some((url) => url.includes("/graphql")), false);
+    assert.equal(requests.filter((url) => url.includes("/releases/41/assets")).length, 2);
+    const upsert = DB.batches.flat().find(({ sql }) => sql.includes("INSERT INTO github_recordings"));
+    assert.equal(JSON.parse(upsert.bindings[1]).length, 101);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
