@@ -367,23 +367,27 @@ button.link-button {
 .gh-origin-tabs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
   gap: 10px;
   margin: 18px 0;
 }
 .gh-origin-tab {
   display: flex;
   min-width: 0;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 5px;
-  padding: 12px 14px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
   border: 1px solid #26314c;
   border-radius: 10px;
   background: #0e1527;
   color: inherit;
+  line-height: 1.25;
   text-align: left;
   cursor: pointer;
 }
+.gh-origin-tab span { min-width: 0; }
+.gh-origin-tab small { flex: 0 0 auto; white-space: nowrap; }
 .gh-origin-tab[aria-selected="true"] {
   border-color: #708cff;
   background: #1c2850;
@@ -396,6 +400,8 @@ button.link-button {
 
 @media (max-width: 560px) {
   .gh-origin-tabs { grid-template-columns: 1fr; }
+  .gh-origin-tab { flex-direction: column; align-items: flex-start; }
+  .gh-origin-tab small { white-space: nowrap; text-align: left; }
 }
 
 /* LIVEVAULT online glow */
