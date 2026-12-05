@@ -1303,7 +1303,27 @@ async function heldStorageStatus(env, held) {
     storage.repository_private = repository.private === true;
     storage.message = repository.private === false
       ? "Repository is public. Videos stay in an unpublished draft release, which GitHub only lists to users with push access. Do not publish the LIVEVAULT held recordings release."
-      : "GitHub repository is reachable. GitHub does not expose a total release-storage quota.";
+      : "GitHub repository is reachable.";
+    if (held.length) {
+      try {
+        await githubRequest(
+          env,
+          `/releases/assets/${encodeURIComponent(held[0].asset_id)}`,
+          "GET",
+        );
+      } catch (error) {
+        storage.status = "error";
+        const statusMatch = error instanceof Error && error.message.match(/HTTP (\d+)/);
+        const statusCode = statusMatch ? Number(statusMatch[1]) : 0;
+        storage.message = statusCode === 403
+          ? "GitHub can access the repository but denied access to its held video assets (HTTP 403). Give GITHUB_PAT Contents: Read access to this repository, then update the Cloudflare Pages secret."
+          : statusCode === 404
+            ? "GitHub can access the repository but could not find a registered video asset (HTTP 404). Check the held release asset and its ID."
+            : error instanceof Error
+              ? `GitHub can access the repository but could not verify held-video access: ${error.message}`
+              : "GitHub can access the repository but could not verify held-video access.";
+      }
+    }
   } catch (error) {
     storage.status = "error";
     storage.message = error instanceof Error
@@ -1369,6 +1389,8 @@ async function streamHeld(request, env, id) {
     ).bind(row.username, row.room_id, row.started_at, row.part_number).first();
     return copy ? streamRecording(request, env, copy.drive_id) : null;
   };
+  const range = request.headers.get("Range");
+  const rangeHeader = range && /^bytes=\d*-\d*$/.test(range) ? { Range: range } : {};
   let first;
   try {
     first = await fetch(
@@ -1380,6 +1402,7 @@ async function streamHeld(request, env, id) {
           Accept: "application/octet-stream",
           "X-GitHub-Api-Version": "2022-11-28",
           "User-Agent": "LIVEVAULT-dashboard",
+          ...rangeHeader,
         },
       },
     );
@@ -1388,13 +1411,38 @@ async function streamHeld(request, env, id) {
     if (fallback) return fallback;
     throw new HttpError(502, "GitHub playback failed and no Google Drive copy is available");
   }
+  const respondWithVideo = (upstream) => {
+    const headers = new Headers({
+      "Content-Type": "video/mp4",
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "private, max-age=300",
+    });
+    for (const name of ["Content-Length", "Content-Range"]) {
+      const value = upstream.headers.get(name);
+      if (value) headers.set(name, value);
+    }
+    return new Response(request.method === "HEAD" ? null : upstream.body, {
+      status: upstream.status,
+      headers,
+    });
+  };
+  if ([200, 206, 416].includes(first.status)) {
+    return respondWithVideo(first);
+  }
   const location = first.headers.get("Location");
   if (![301, 302, 303, 307, 308].includes(first.status) || !location) {
     const fallback = await driveFallback();
     if (fallback) return fallback;
+    const message = first.status === 403
+      ? 'GitHub denied access to the held video (HTTP 403). Ensure GITHUB_PAT has "Contents: Read" access to this repository, then update the Cloudflare Pages secret.'
+      : first.status === 401
+        ? "GitHub rejected GITHUB_PAT (HTTP 401). Check that the Cloudflare Pages secret is a valid, unexpired token with access to this repository."
+        : first.status === 404
+          ? "GitHub could not find the held release asset (HTTP 404). Check that its registered asset still exists in the unpublished release."
+          : `GitHub could not provide the held file (HTTP ${first.status}).`;
     throw new HttpError(
       502,
-      `GitHub could not provide the held file (HTTP ${first.status}). The GITHUB_PAT needs the "Contents: Read" permission to play held recordings.`,
+      message,
     );
   }
   let signedUrl;
@@ -1412,11 +1460,10 @@ async function streamHeld(request, env, id) {
     if (fallback) return fallback;
     throw new HttpError(502, "GitHub returned an invalid video download URL");
   }
-  const range = request.headers.get("Range");
   let upstream;
   try {
     upstream = await fetch(signedUrl, {
-      headers: range && /^bytes=\d*-\d*$/.test(range) ? { Range: range } : {},
+      headers: rangeHeader,
     });
   } catch {
     const fallback = await driveFallback();
@@ -1428,27 +1475,16 @@ async function streamHeld(request, env, id) {
     if (fallback) return fallback;
     throw new HttpError(502, `GitHub download failed (HTTP ${upstream.status})`);
   }
-  const headers = new Headers({
-    "Content-Type": "video/mp4",
-    "Accept-Ranges": "bytes",
-    "Cache-Control": "private, max-age=300",
-  });
-  for (const name of ["Content-Length", "Content-Range"]) {
-    const value = upstream.headers.get(name);
-    if (value) headers.set(name, value);
-  }
-  return new Response(request.method === "HEAD" ? null : upstream.body, {
-    status: upstream.status,
-    headers,
-  });
+  return respondWithVideo(upstream);
 }
 
 async function heldSessionRoute(request, env, path) {
   await ensureHeldTable(env);
   const method = request.method;
   if (path === "/api/held" && method === "GET") {
-    const held = await listHeld(env);
-    return json({ held, storage: await heldStorageStatus(env, held) });
+    const stored = await listHeld(env, true);
+    const held = stored.map(({ asset_id: _hidden, ...item }) => item);
+    return json({ held, storage: await heldStorageStatus(env, stored) });
   }
   if (path === "/api/held/copy-all" && method === "POST") {
     requireSameOrigin(request);

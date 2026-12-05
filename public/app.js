@@ -783,14 +783,17 @@ function renderHeld(data) {
   }[storage.status] || "Unknown";
   githubStorageUsed.textContent =
     `${formatBytes(totalBytes)} used across ${Number(storage.item_count) || 0} video(s)`;
+  const perFileLimitLabel = formatBytes(perFileLimit).replace(" GB", " GiB");
   githubStorageLargest.textContent = largestBytes
-    ? `Largest file: ${formatBytes(largestBytes)} / ${formatBytes(perFileLimit)}`
-    : `Per-file limit: ${formatBytes(perFileLimit)}`;
+    ? `Largest file: ${formatBytes(largestBytes)} / ${perFileLimitLabel} per file`
+    : `Per-file limit: ${perFileLimitLabel}`;
   githubStorageFill.style.width = `${percent.toFixed(1)}%`;
   const track = githubStorageFill.parentElement;
   track.setAttribute("aria-valuenow", String(Math.round(percent)));
-  githubStorageDetail.textContent = storage.message ||
-    "GitHub does not report a total release-storage quota; free space is not available through its API.";
+  githubStorageDetail.textContent = [
+    storage.message,
+    "Used is the sum of listed videos. The 2 GiB limit applies to each file, not the library total. GitHub does not report an overall release-storage quota or free space.",
+  ].filter(Boolean).join(" ");
 
   if (!held.length) {
     const row = document.createElement("tr");

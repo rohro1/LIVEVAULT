@@ -538,10 +538,10 @@ async function listHeldRecordings(env) {
   });
 }
 
-async function getPlayerData(env, path) {
+async function getPlayerData(env, path, headers = {}) {
   return onRequest({
     request: new Request(`https://livevault.example${path}`, {
-      headers: { Cookie: await sessionCookie() },
+      headers: { Cookie: await sessionCookie(), ...headers },
     }),
     env,
   });
@@ -1276,8 +1276,14 @@ test("GitHub storage status reports tracked use without exposing asset IDs", asy
   });
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
-    assert.equal(String(url), "https://api.github.com/repos/owner/repo");
-    return new Response(JSON.stringify({ private: true }), { status: 200 });
+    const target = String(url);
+    if (target === "https://api.github.com/repos/owner/repo") {
+      return new Response(JSON.stringify({ private: true }), { status: 200 });
+    }
+    if (target === "https://api.github.com/repos/owner/repo/releases/assets/12345") {
+      return new Response(JSON.stringify({ id: 12345 }), { status: 200 });
+    }
+    throw new Error(`Unexpected fetch: ${target}`);
   };
 
   try {
@@ -1292,9 +1298,46 @@ test("GitHub storage status reports tracked use without exposing asset IDs", asy
       max_asset_bytes: 2 * 1024 ** 3 - 1,
       total_limit_bytes: null,
       repository_private: true,
-      message: "GitHub repository is reachable. GitHub does not expose a total release-storage quota.",
+      message: "GitHub repository is reachable.",
     });
     assert.equal(result.held[0].asset_id, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("GitHub storage status reports held-asset permission errors", async () => {
+  const heldId = `held_${"a".repeat(24)}`;
+  const database = createDatabase([], [], [{
+    id: heldId,
+    asset_id: "12345",
+    username: "alice",
+    room_id: "room",
+    started_at: "20261108_120000",
+    part_number: 1,
+    filename: "part001.mp4",
+    file_size: 100,
+    duration_seconds: 30,
+  }]);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url) === "https://api.github.com/repos/owner/repo") {
+      return new Response(JSON.stringify({ private: false }), { status: 200 });
+    }
+    if (String(url).endsWith("/releases/assets/12345")) {
+      return new Response(JSON.stringify({ message: "Resource not accessible by integration" }), {
+        status: 403,
+      });
+    }
+    throw new Error(`Unexpected fetch: ${String(url)}`);
+  };
+
+  try {
+    const response = await listHeldRecordings(createEnvironment(database));
+    const result = await response.json();
+    assert.equal(result.storage.status, "error");
+    assert.match(result.storage.message, /Contents: Read/);
+    assert.match(result.storage.message, /Cloudflare Pages secret/);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1468,6 +1511,48 @@ test("GitHub playback falls back to the matching Drive copy when GitHub is unava
     const response = await getPlayerData(env, `/api/held/${heldId}/stream`);
     assert.equal(response.status, 206);
     assert.equal(await response.text(), "Drive video bytes");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("GitHub playback streams a direct ranged asset response", async () => {
+  const heldId = `held_${"b".repeat(24)}`;
+  const database = createDatabase([], [], [{
+    id: heldId,
+    asset_id: "12345",
+    username: "alice",
+    room_id: "room",
+    started_at: "20261108_120000",
+    part_number: 1,
+  }]);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(
+      String(url),
+      "https://api.github.com/repos/owner/repo/releases/assets/12345",
+    );
+    assert.equal(options.headers.Range, "bytes=0-4");
+    assert.equal(options.headers.Accept, "application/octet-stream");
+    return new Response("video", {
+      status: 206,
+      headers: {
+        "Content-Length": "5",
+        "Content-Range": "bytes 0-4/10",
+        "Content-Type": "application/octet-stream",
+      },
+    });
+  };
+
+  try {
+    const response = await getPlayerData(
+      createEnvironment(database),
+      `/api/held/${heldId}/stream`,
+      { Range: "bytes=0-4" },
+    );
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get("Content-Range"), "bytes 0-4/10");
+    assert.equal(await response.text(), "video");
   } finally {
     globalThis.fetch = originalFetch;
   }
