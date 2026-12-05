@@ -1,4 +1,5 @@
 import datetime as dt
+import http.client
 import json
 import os
 import sys
@@ -18,6 +19,7 @@ from monitor import (
     main,
     parse_accounts,
     recorder_retry_delay,
+    is_live,
 )
 from record import refresh_tracked_user, tracked_user
 from tiktok import inspect_live_status, parse_live_status
@@ -361,6 +363,13 @@ class MonitorTests(unittest.TestCase):
 
         self.assertTrue(result)
         self.assertEqual(is_live_mock.call_count, 2)
+
+    def test_is_live_converts_remote_disconnect_to_retryable_error(self):
+        with patch(
+            "monitor.urllib.request.urlopen",
+            side_effect=http.client.RemoteDisconnected("connection closed"),
+        ), self.assertRaisesRegex(RuntimeError, "RemoteDisconnected"):
+            is_live("alice")
 
     def test_account_key_is_stable_and_secret_bound(self):
         self.assertEqual(account_key("alice", "secret"), account_key("alice", "secret"))

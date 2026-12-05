@@ -2,6 +2,7 @@ import datetime as dt
 import concurrent.futures
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -127,6 +128,10 @@ def is_live(username):
         raise RuntimeError(f"TikTok status request failed ({exc.reason.__class__.__name__})") from None
     except TimeoutError:
         raise RuntimeError("TikTok status request timed out") from None
+    except (http.client.HTTPException, OSError) as exc:
+        raise RuntimeError(
+            f"TikTok status request failed ({type(exc).__name__})"
+        ) from None
     try:
         return inspect_live_status(data)
     except ValueError as exc:

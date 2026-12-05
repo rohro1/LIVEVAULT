@@ -728,6 +728,24 @@ test("live relay explains when TikTok returns no playback metadata", async () =>
   }
 });
 
+test("live relay does not report offline when TikTok omits user status", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    data: { liveRoom: { status: 2 } },
+  }), { status: 200 });
+
+  try {
+    const response = await getPlayerData(
+      createEnvironment(createDatabase([{ username: "alice", active: 1 }])),
+      "/api/live/alice/stream?quality=auto",
+    );
+    assert.equal(response.status, 502);
+    assert.match((await response.json()).error, /could not be verified/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 async function backfillDurations(env) {
   return onRequest({
     request: new Request("https://livevault.example/api/recordings/backfill-duration", {

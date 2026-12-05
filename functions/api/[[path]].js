@@ -932,7 +932,13 @@ async function liveStreamUrl(username, requestedQuality = "auto") {
 
   const data = payload && payload.data;
   const user = data && data.user;
-  if (!user || user.status === 4) {
+  if (!user || typeof user.status !== "number") {
+    throw new HttpError(
+      502,
+      "TikTok status response did not include a valid user status; the account's live state could not be verified.",
+    );
+  }
+  if (user.status === 4) {
     throw new HttpError(404, "This account is not live right now");
   }
 
