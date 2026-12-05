@@ -11,6 +11,7 @@ from unittest.mock import call, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 
 from drive_admin import (
+    DriveFileUnavailable,
     backfill_durations,
     consolidate_drive_folders,
     dashboard_request,
@@ -151,6 +152,51 @@ class DriveAdminTests(unittest.TestCase):
         self.assertEqual(transfer.call_count, 2)
         self.assertIn("skipped_oversized=1", output.getvalue())
         self.assertIn("NEXT_DRIVE_ID=drive_file_10002", output.getvalue())
+
+    def test_github_migration_batch_skips_drive_files_missing_from_all_accounts(self):
+        recordings = [
+            {"drive_id": "drive_file_10001", "filename": "deleted.mp4"},
+            {"drive_id": "drive_file_10002", "filename": "present.mp4"},
+        ]
+        output = io.StringIO()
+
+        def dashboard(path, method="GET", body=None):
+            return {"held": []} if path == "/api/internal/held" else {"recordings": recordings}
+
+        with patch("drive_admin.drive_accounts", return_value=[{"name": "drive1"}]), patch(
+            "drive_admin.refresh_token", return_value="access-token"
+        ), patch("drive_admin.dashboard_request", side_effect=dashboard), patch(
+            "drive_admin.transfer_drive_recording_to_github",
+            side_effect=[DriveFileUnavailable(), None],
+        ) as transfer, patch(
+            "drive_admin.verify_drive_file_across_accounts", return_value=False
+        ) as verify, redirect_stdout(output):
+            transfer_drive_recordings_batch("drive1", "", 10, "copy")
+
+        self.assertEqual(transfer.call_count, 2)
+        verify.assert_called_once_with("drive_file_10001")
+        self.assertIn("skipped_missing=1", output.getvalue())
+        self.assertIn("NEXT_DRIVE_ID=drive_file_10002", output.getvalue())
+
+    def test_github_migration_batch_stops_if_missing_file_is_visible_on_another_drive(self):
+        recording = {"drive_id": "drive_file_10001", "filename": "misassigned.mp4"}
+        output = io.StringIO()
+
+        def dashboard(path, method="GET", body=None):
+            return {"held": []} if path == "/api/internal/held" else {"recordings": [recording]}
+
+        with patch("drive_admin.drive_accounts", return_value=[{"name": "drive1"}]), patch(
+            "drive_admin.refresh_token", return_value="access-token"
+        ), patch("drive_admin.dashboard_request", side_effect=dashboard), patch(
+            "drive_admin.transfer_drive_recording_to_github",
+            side_effect=DriveFileUnavailable(),
+        ), patch(
+            "drive_admin.verify_drive_file_across_accounts", return_value=True
+        ), redirect_stdout(output), self.assertRaisesRegex(RuntimeError, "batch stopped"):
+            transfer_drive_recordings_batch("drive1", "", 10, "copy")
+
+        self.assertIn("visible in another configured Drive account", output.getvalue())
+        self.assertIn("NEXT_DRIVE_ID=(start)", output.getvalue())
 
     def test_github_migration_batch_resume_cursor_does_not_skip_failed_file(self):
         recordings = [

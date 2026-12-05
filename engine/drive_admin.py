@@ -36,6 +36,10 @@ from github_storage import (
 )
 
 
+class DriveFileUnavailable(RuntimeError):
+    pass
+
+
 def dashboard_request(path, method="GET", body=None):
     endpoint = os.environ.get("DASHBOARD_API_URL", "").rstrip("/")
     token = os.environ.get("DASHBOARD_API_TOKEN", "")
@@ -80,6 +84,7 @@ def verify_drive_file_across_accounts(file_id):
     accounts = drive_accounts()
     unavailable = []
     failures = []
+    found = False
     for account in accounts:
         account_name = account["name"]
         try:
@@ -107,6 +112,7 @@ def verify_drive_file_across_accounts(file_id):
             failures.append(account_name)
             print(f"WARNING: Drive account={account_name} returned a mismatched file ID")
             continue
+        found = True
         print(
             f"RESULT: file visible in Drive account={account_name}; "
             f"name={metadata.get('name', 'unknown')}; "
@@ -123,6 +129,7 @@ def verify_drive_file_across_accounts(file_id):
             "RESULT: file is not visible in any configured Drive account. "
             "HTTP 404 cannot distinguish deletion from missing access."
         )
+    return found
 
 
 def probe_drive_duration(file_id, token):
@@ -723,7 +730,14 @@ def transfer_drive_recording_to_github(
         if not account:
             raise RuntimeError(f"Drive account {account_name} is not configured")
         token = refresh_token(account)
-    metadata = drive_file(file_id, token)
+    try:
+        metadata = drive_file(file_id, token)
+    except APIError as error:
+        if error.status_code != 404:
+            raise
+        raise DriveFileUnavailable(
+            "Google Drive file is not visible to the selected account"
+        ) from error
     if (
         metadata.get("id") != file_id
         or metadata.get("name") != recording.get("filename")
@@ -896,6 +910,7 @@ def transfer_drive_recordings_batch(drive_account, after, max_recordings, mode):
     cursor = after
     processed = 0
     skipped_too_large = []
+    skipped_missing = []
     failed = False
     checked = 0
     for recording in recordings[:max_recordings]:
@@ -910,6 +925,41 @@ def transfer_drive_recordings_batch(drive_account, after, max_recordings, mode):
                 token=token,
                 held_by_identity=held_by_identity,
             )
+        except DriveFileUnavailable:
+            try:
+                visible_in_another_account = verify_drive_file_across_accounts(file_id)
+            except (
+                APIError,
+                NetworkError,
+                OSError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+            ):
+                failed = True
+                print(
+                    f"WARNING: could not verify missing recording "
+                    f"{recording.get('filename', 'unidentified recording')} "
+                    f"across configured Drive accounts; failed Drive ID={file_id or 'unknown'}"
+                )
+                break
+            if visible_in_another_account:
+                failed = True
+                print(
+                    f"WARNING: recording is visible in another configured Drive account; "
+                    f"check its dashboard account assignment before retrying; "
+                    f"failed Drive ID={file_id}"
+                )
+                break
+            skipped_missing.append(file_id)
+            cursor = file_id
+            checked += 1
+            print(
+                f"WARNING: skipped recording not visible in any configured Drive account "
+                f"({recording.get('filename', 'unidentified recording')}); "
+                "dashboard entry was left unchanged"
+            )
+            continue
         except (
             APIError,
             GitHubStorageError,
@@ -953,7 +1003,9 @@ def transfer_drive_recordings_batch(drive_account, after, max_recordings, mode):
     has_more = failed or len(recordings) > checked or len(recordings) == 200
     print(
         f"RESULT: batch complete; account={drive_account}; mode={mode}; "
-        f"transferred_or_verified={processed}; skipped_oversized={len(skipped_too_large)}; "
+        f"transferred_or_verified={processed}; "
+        f"skipped_oversized={len(skipped_too_large)}; "
+        f"skipped_missing={len(skipped_missing)}; "
         f"has_more={str(has_more).lower()}; "
         f"NEXT_DRIVE_ID={cursor or '(start)'}"
     )
