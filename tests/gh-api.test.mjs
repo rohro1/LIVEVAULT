@@ -12,10 +12,13 @@ const { onRequest } = await import(
 
 function createDatabase() {
   const batches = [];
+  const queries = [];
   return {
     batches,
+    queries,
     prepare(sql) {
       const statement = { sql, bindings: [] };
+      queries.push(statement);
       return {
         get sql() {
           return statement.sql;
@@ -29,6 +32,9 @@ function createDatabase() {
         },
         async first() {
           return { status: "scanning" };
+        },
+        async all() {
+          return { results: [] };
         },
       };
     },
@@ -55,6 +61,23 @@ async function sessionCookie(secret) {
   );
   return `lv_session=${expires}.${Buffer.from(signature).toString("base64url")}`;
 }
+
+test("pages registered GitHub-only recordings for transfer cross-checks", async () => {
+  const DB = createDatabase();
+  const response = await onRequest({
+    request: new Request(
+      "https://dashboard.example/api/gh/internal/held?after=held_000000000000000000000001",
+      { headers: { Authorization: "Bearer dashboard-token" } },
+    ),
+    env: { DB, DASHBOARD_API_TOKEN: "dashboard-token" },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { held: [] });
+  const query = DB.queries.at(-1);
+  assert.match(query.sql, /FROM held_recordings WHERE id > \? ORDER BY id ASC LIMIT 200/);
+  assert.deepEqual(query.bindings, ["held_000000000000000000000001"]);
+});
 
 test("indexes already-present GitHub assets received in batches", async () => {
   const DB = createDatabase();

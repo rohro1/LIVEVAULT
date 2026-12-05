@@ -340,10 +340,37 @@ def transfer_one(rep, accounts, item, releases, repo, token, directory):
         path.unlink(missing_ok=True)
 
 
-def collect(rep, selected, existing):
+def list_registered_held(rep):
+    held, after = [], None
+    while True:
+        query = "?" + urllib.parse.urlencode({"after": after}) if after else ""
+        _, raw = http(
+            rep.base + "/api/gh/internal/held" + query,
+            headers={"Authorization": f"Bearer {rep.token}"},
+            timeout=30,
+        )
+        rows = json.loads(raw).get("held", [])
+        held.extend(rows)
+        if len(rows) < 200:
+            return held
+        after = rows[-1]["id"]
+
+
+def collect(rep, selected, existing, held=()):
     todo, after = [], None
     per_user = {}
     existing_for_dashboard = {}
+    held_by_identity = {
+        (
+            item["username"],
+            item["room_id"],
+            item["started_at"],
+            item["part_number"],
+            item["filename"],
+            int(item["file_size"]),
+        )
+        for item in held
+    }
     while True:
         query = "?" + urllib.parse.urlencode({"after": after}) if after else ""
         _, raw = http(rep.base + "/api/gh/internal/recordings" + query, headers={"Authorization": f"Bearer {rep.token}"}, timeout=30)
@@ -353,10 +380,19 @@ def collect(rep, selected, existing):
             if selected is not None and username not in selected:
                 continue
             stats = per_user.setdefault(username, {"todo": 0, "have": 0})
-            if row["filename"] in existing:
+            held_identity = (
+                username,
+                row["room_id"],
+                row["started_at"],
+                row["part_number"],
+                row["filename"],
+                int(row.get("file_size") or 0),
+            )
+            if row["filename"] in existing or held_identity in held_by_identity:
                 stats["have"] += 1
-                asset = existing[row["filename"]]
-                existing_for_dashboard[asset["asset_id"]] = asset
+                asset = existing.get(row["filename"])
+                if asset:
+                    existing_for_dashboard[asset["asset_id"]] = asset
             else:
                 stats["todo"] += 1
                 todo.append(row)
@@ -375,7 +411,10 @@ def run(rep, selected, accounts_arg):
     rep.event(f"Connected: {len(accounts)} Drive account(s), library repo {repo}", status="scanning")
     existing, releases = list_existing(repo, token)
     rep.event(f"GitHub already holds {len(existing)} video(s) in {len(releases)} release folder(s)")
-    todo, per_user, existing_for_dashboard = collect(rep, selected, existing)
+    held = list_registered_held(rep)
+    if held:
+        rep.event(f"Dashboard also tracks {len(held)} GitHub-only video(s)")
+    todo, per_user, existing_for_dashboard = collect(rep, selected, existing, held)
     rep.register_existing(existing_for_dashboard)
     for username in sorted(per_user):
         stats = per_user[username]

@@ -13,14 +13,26 @@ import drive_to_github
 
 class DriveToGitHubTests(unittest.TestCase):
     def test_collection_counts_existing_assets_and_returns_them_for_indexing(self):
-        already_stored = {
-            "asset_id": 53,
+        drive_recording = {
+            "username": "alice",
+            "room_id": "room",
+            "started_at": "20261201_010203",
+            "part_number": 1,
             "filename": "alice_123_20261201_010203_part001.mp4",
+            "file_size": 1024,
+        }
+        existing_asset = {
+            "asset_id": 53,
+            "filename": drive_recording["filename"],
         }
         rows = [
-            {"username": "alice", "filename": already_stored["filename"]},
-            {"username": "alice", "filename": "alice_123_20261201_010203_part002.mp4"},
-            {"username": "bob", "filename": already_stored["filename"]},
+            {**drive_recording},
+            {
+                **drive_recording,
+                "part_number": 2,
+                "filename": "alice_123_20261201_010203_part002.mp4",
+            },
+            {**drive_recording, "username": "bob"},
         ]
         with patch(
             "drive_to_github.http",
@@ -29,12 +41,61 @@ class DriveToGitHubTests(unittest.TestCase):
             todo, stats, to_register = drive_to_github.collect(
                 SimpleNamespace(base="https://dashboard.example", token="token"),
                 {"alice"},
-                {already_stored["filename"]: already_stored},
+                {existing_asset["filename"]: existing_asset},
             )
 
         self.assertEqual(todo, [rows[1]])
         self.assertEqual(stats, {"alice": {"todo": 1, "have": 1}})
-        self.assertEqual(to_register, [already_stored])
+        self.assertEqual(to_register, [existing_asset])
+
+    def test_collection_skips_matching_github_only_recording(self):
+        held = {
+            "username": "alice",
+            "room_id": "room",
+            "started_at": "20261201_010203",
+            "part_number": 1,
+            "filename": "alice_123_20261201_010203_part001.mp4",
+            "file_size": 1024,
+        }
+        with patch(
+            "drive_to_github.http",
+            return_value=(200, json.dumps({"recordings": [held]}).encode()),
+        ):
+            todo, stats, to_register = drive_to_github.collect(
+                SimpleNamespace(base="https://dashboard.example", token="token"),
+                {"alice"},
+                {},
+                [held],
+            )
+
+        self.assertEqual(todo, [])
+        self.assertEqual(stats, {"alice": {"todo": 0, "have": 1}})
+        self.assertEqual(to_register, [])
+
+    def test_collection_does_not_skip_held_recording_with_different_size(self):
+        held = {
+            "username": "alice",
+            "room_id": "room",
+            "started_at": "20261201_010203",
+            "part_number": 1,
+            "filename": "alice_123_20261201_010203_part001.mp4",
+            "file_size": 1024,
+        }
+        drive_recording = {**held, "file_size": 2048}
+        with patch(
+            "drive_to_github.http",
+            return_value=(200, json.dumps({"recordings": [drive_recording]}).encode()),
+        ):
+            todo, stats, to_register = drive_to_github.collect(
+                SimpleNamespace(base="https://dashboard.example", token="token"),
+                {"alice"},
+                {},
+                [held],
+            )
+
+        self.assertEqual(todo, [drive_recording])
+        self.assertEqual(stats, {"alice": {"todo": 1, "have": 0}})
+        self.assertEqual(to_register, [])
 
     def test_existing_assets_include_dashboard_registration_metadata(self):
         release = {

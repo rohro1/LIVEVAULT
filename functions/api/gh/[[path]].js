@@ -179,6 +179,13 @@ async function ensureSchema(env) {
       created_at TEXT NOT NULL, synced_at TEXT NOT NULL)`),
     q("CREATE INDEX IF NOT EXISTS github_recordings_created_at_idx ON github_recordings(created_at DESC)"),
     q("CREATE INDEX IF NOT EXISTS github_recordings_filename_idx ON github_recordings(filename)"),
+    q(`CREATE TABLE IF NOT EXISTS held_recordings (
+      id TEXT PRIMARY KEY, object_key TEXT NOT NULL, username TEXT NOT NULL,
+      room_id TEXT NOT NULL, started_at TEXT NOT NULL, part_number INTEGER NOT NULL,
+      filename TEXT NOT NULL, file_size INTEGER NOT NULL,
+      duration_seconds REAL NOT NULL DEFAULT 0, reason TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))`),
+    q("CREATE INDEX IF NOT EXISTS held_recordings_created_at_idx ON held_recordings(created_at DESC)"),
     q("CREATE INDEX IF NOT EXISTS recordings_filename_idx ON recordings(filename)"),
     q(`CREATE TABLE IF NOT EXISTS transfer_jobs (
       job_id TEXT PRIMARY KEY, status TEXT NOT NULL, accounts TEXT NOT NULL DEFAULT '',
@@ -344,14 +351,26 @@ async function buildPlan(env) {
     env.DB.prepare(
       `SELECT r.username AS username, COUNT(*) AS drive_total,
               COALESCE(SUM(r.file_size), 0) AS drive_bytes,
-              SUM(CASE WHEN g.filename IS NULL AND m.filename IS NULL THEN 1 ELSE 0 END) AS pending,
-              COALESCE(SUM(CASE WHEN g.filename IS NULL AND m.filename IS NULL THEN r.file_size ELSE 0 END), 0) AS pending_bytes,
-              SUM(CASE WHEN g.filename IS NULL AND m.filename IS NOT NULL THEN 1 ELSE 0 END) AS unavailable
+              SUM(CASE WHEN g.filename IS NULL AND h.filename IS NULL AND m.filename IS NULL THEN 1 ELSE 0 END) AS pending,
+              COALESCE(SUM(CASE WHEN g.filename IS NULL AND h.filename IS NULL AND m.filename IS NULL THEN r.file_size ELSE 0 END), 0) AS pending_bytes,
+              SUM(CASE WHEN g.filename IS NULL AND h.filename IS NULL AND m.filename IS NOT NULL THEN 1 ELSE 0 END) AS unavailable
        FROM recordings r
        LEFT JOIN (SELECT DISTINCT filename FROM github_recordings) g ON g.filename = r.filename
+       LEFT JOIN (
+         SELECT DISTINCT username, room_id, started_at, part_number, filename, file_size
+         FROM held_recordings
+       ) h ON h.username = r.username AND h.room_id = r.room_id
+         AND h.started_at = r.started_at AND h.part_number = r.part_number
+         AND h.filename = r.filename AND h.file_size = r.file_size
        LEFT JOIN transfer_missing m ON m.filename = r.filename
        GROUP BY r.username ORDER BY r.username COLLATE NOCASE`).all(),
-    env.DB.prepare("SELECT COUNT(*) AS count FROM github_recordings").first(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS count FROM (
+         SELECT username, room_id, started_at, part_number FROM github_recordings
+         UNION
+         SELECT username, room_id, started_at, part_number FROM held_recordings
+       )`,
+    ).first(),
     env.DB.prepare(
       `SELECT bytes_per_second FROM transfer_jobs WHERE status = 'completed' AND bytes_per_second > 0
        ORDER BY finished_at DESC LIMIT 1`).first(),
@@ -469,6 +488,19 @@ async function internal(request, env, path, url) {
       ? await env.DB.prepare(`SELECT drive_id, username, started_at, filename, file_size FROM recordings WHERE drive_id > ? ORDER BY drive_id ASC LIMIT 200`).bind(after).all()
       : await env.DB.prepare(`SELECT drive_id, username, started_at, filename, file_size FROM recordings ORDER BY drive_id ASC LIMIT 200`).all();
     return json({ recordings: rows.results || [] });
+  }
+  if (path === "/api/gh/internal/held" && request.method === "GET") {
+    const after = url.searchParams.get("after") || "";
+    const rows = after
+      ? await env.DB.prepare(
+        `SELECT id, username, room_id, started_at, part_number, filename, file_size
+         FROM held_recordings WHERE id > ? ORDER BY id ASC LIMIT 200`,
+      ).bind(after).all()
+      : await env.DB.prepare(
+        `SELECT id, username, room_id, started_at, part_number, filename, file_size
+         FROM held_recordings ORDER BY id ASC LIMIT 200`,
+      ).all();
+    return json({ held: rows.results || [] });
   }
   if (path === "/api/gh/internal/transfer/start" && request.method === "POST") {
     const body = await readJson(request);
