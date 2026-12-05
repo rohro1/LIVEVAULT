@@ -119,6 +119,9 @@ function createDatabase(initialAccounts = [], initialRecordings = [], initialHel
           if (sql.includes("SELECT id FROM held_recordings WHERE id = ?")) {
             return heldRecordings.has(values[0]) ? { id: values[0] } : null;
           }
+          if (sql.includes("SELECT COUNT(*) AS count FROM held_recordings")) {
+            return { count: heldRecordings.size };
+          }
           if (sql.includes(
             "SELECT COUNT(*) AS count FROM recordings WHERE duration_seconds IS NULL",
           )) {
@@ -149,6 +152,19 @@ function createDatabase(initialAccounts = [], initialRecordings = [], initialHel
               results: [...recordings.values()].filter(
                 (recording) => recording.username === values[0],
               ),
+            };
+          }
+          if (sql.includes("SELECT drive_id, username, room_id, started_at") &&
+              sql.includes("FROM recordings WHERE drive_account = ?")) {
+            const after = values[1] || "";
+            return {
+              results: [...recordings.values()]
+                .filter((recording) =>
+                  (recording.drive_account || "drive1") === values[0] &&
+                  recording.drive_id > after,
+                )
+                .sort((left, right) => left.drive_id.localeCompare(right.drive_id))
+                .slice(0, 200),
             };
           }
           if (sql.includes("SELECT username FROM accounts ORDER BY username")) {
@@ -529,9 +545,9 @@ async function transferHeldToDrive(env, heldId, mode) {
   });
 }
 
-async function listHeldRecordings(env) {
+async function listHeldRecordings(env, query = "") {
   return onRequest({
-    request: new Request("https://livevault.example/api/held", {
+    request: new Request(`https://livevault.example/api/held${query}`, {
       headers: { Cookie: await sessionCookie() },
     }),
     env,
@@ -791,6 +807,36 @@ async function listRecordingsToOrganize(env, after) {
     request: new Request(
       `https://livevault.example/api/internal/recordings/organize${query}`,
       { headers: { Authorization: "Bearer dashboard-token" } },
+    ),
+    env,
+  });
+}
+
+async function listRecordingsToGitHub(env, driveAccount = "drive1", after = "") {
+  const query = new URLSearchParams({ drive_account: driveAccount });
+  if (after) query.set("after", after);
+  return onRequest({
+    request: new Request(
+      `https://livevault.example/api/internal/recordings/transfer-to-github?${query}`,
+      { headers: { Authorization: "Bearer dashboard-token" } },
+    ),
+    env,
+  });
+}
+
+async function transferAllRecordingsToGitHub(env, mode) {
+  return onRequest({
+    request: new Request(
+      "https://livevault.example/api/recordings/transfer-to-github-all",
+      {
+        method: "POST",
+        headers: {
+          Cookie: await sessionCookie(),
+          Origin: "https://livevault.example",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ mode }),
+      },
     ),
     env,
   });
@@ -1241,6 +1287,69 @@ test("Drive-to-GitHub transfer dispatches explicit copy or move semantics", asyn
   }
 });
 
+test("internal bulk-transfer listing pages recordings by Drive account", async () => {
+  const recordings = [
+    { drive_id: "drive_file_10001", username: "alice", drive_account: "drive1" },
+    { drive_id: "drive_file_10002", username: "alice", drive_account: "drive1" },
+    { drive_id: "drive_file_20001", username: "bob", drive_account: "drive2" },
+  ];
+  const env = createEnvironment(createDatabase([], recordings));
+  const firstPage = await listRecordingsToGitHub(env);
+  assert.equal(firstPage.status, 200);
+  assert.deepEqual(
+    (await firstPage.json()).recordings.map(({ drive_id }) => drive_id),
+    ["drive_file_10001", "drive_file_10002"],
+  );
+  const nextPage = await listRecordingsToGitHub(env, "drive1", "drive_file_10001");
+  assert.deepEqual(
+    (await nextPage.json()).recordings.map(({ drive_id }) => drive_id),
+    ["drive_file_10002"],
+  );
+  const secondAccount = await listRecordingsToGitHub(env, "drive2");
+  assert.deepEqual(
+    (await secondAccount.json()).recordings.map(({ drive_id }) => drive_id),
+    ["drive_file_20001"],
+  );
+});
+
+test("bulk Drive-to-GitHub transfer dispatches explicit mode", async () => {
+  const originalFetch = globalThis.fetch;
+  const dispatches = [];
+  globalThis.fetch = async (url, options) => {
+    if (String(url).endsWith("/actions/workflows/drive-admin.yml/dispatches")) {
+      dispatches.push(JSON.parse(options.body));
+    }
+    return new Response(null, { status: 204 });
+  };
+
+  try {
+    for (const mode of ["copy", "move"]) {
+      const response = await transferAllRecordingsToGitHub(
+        createEnvironment(createDatabase()),
+        mode,
+      );
+      assert.equal(response.status, 202);
+    }
+    assert.deepEqual(dispatches, ["copy", "move"].map((transfer_mode) => ({
+      ref: "main",
+      inputs: {
+        action: "drive-to-github-all",
+        transfer_mode,
+      },
+    })));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("bulk Drive-to-GitHub rejects invalid mode", async () => {
+  const response = await transferAllRecordingsToGitHub(
+    createEnvironment(createDatabase()),
+    "delete",
+  );
+  assert.equal(response.status, 400);
+});
+
 test("GitHub-to-Drive transfer dispatches explicit copy or move semantics", async () => {
   const heldId = `held_${"a".repeat(24)}`;
   const database = createDatabase();
@@ -1274,6 +1383,52 @@ test("GitHub-to-Drive transfer dispatches explicit copy or move semantics", asyn
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("GitHub recordings share Drive filters, sort order, and paginated metadata", async () => {
+  const heldId = `held_${"1".repeat(24)}`;
+  const database = createDatabase([], [], [{
+    id: heldId,
+    asset_id: "12345",
+    username: "alice",
+    room_id: "room",
+    started_at: "20261108_120000",
+    part_number: 2,
+    filename: "alice_room_20261108_120000_part002.mp4",
+    file_size: 2 * 1024 * 1024,
+    duration_seconds: 120,
+    reason: "Copied from Google Drive",
+    created_at: "2026-11-08T17:00:00.000Z",
+  }]);
+  const env = createEnvironment(database);
+  env.GITHUB_PAT = "";
+  const response = await listHeldRecordings(
+    env,
+    "?account=alice&started_from=2026-11-08&part=2&size_min=1&duration_min=1.5&drive=part002&search=copy&sort=started_asc",
+  );
+  const result = await response.json();
+  const pageQuery = database.queries.find((query) =>
+    query.sql.includes("FROM held_recordings") && query.sql.includes("LIMIT ? OFFSET ?")
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(result.total, 1);
+  assert.equal(result.page, 1);
+  assert.equal(result.pages, 1);
+  assert.equal(result.held[0].filename, "alice_room_20261108_120000_part002.mp4");
+  assert.equal(result.held[0].reason, "Copied from Google Drive");
+  assert.match(pageQuery.sql, /username = \?.*substr\(started_at, 1, 8\) >= \?.*part_number = \?.*file_size >= \?.*duration_seconds >= \?/);
+  assert.match(pageQuery.sql, /ORDER BY started_at ASC, username ASC, part_number ASC, object_key ASC/);
+  assert.match(pageQuery.sql, /COALESCE\(reason, ''\)/);
+  assert.deepEqual(pageQuery.bindings.slice(0, 7), [
+    "alice",
+    "20261108",
+    2,
+    1024 * 1024,
+    "part002",
+    "part002",
+    90,
+  ]);
 });
 
 test("GitHub storage status reports tracked use without exposing asset IDs", async () => {

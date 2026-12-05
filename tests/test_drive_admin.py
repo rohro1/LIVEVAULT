@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,10 +19,186 @@ from drive_admin import (
     move_drive_item,
     organize_recordings,
     probe_drive_duration,
+    transfer_all_drive_recordings_to_github,
+    transfer_drive_recording_to_github,
+    transfer_drive_recordings_batch,
 )
+from github_storage import GitHubStorageError
 
 
 class DriveAdminTests(unittest.TestCase):
+    def test_bulk_github_migration_pages_all_recordings(self):
+        first_page = [
+            {"drive_id": f"drive_file_{10001 + index:05}"}
+            for index in range(200)
+        ]
+        requests = []
+
+        def dashboard(path, method="GET", body=None):
+            requests.append(path)
+            if path == "/api/internal/held":
+                return {"held": []}
+            if "after=drive_file_10200" in path:
+                return {"recordings": []}
+            return {"recordings": first_page}
+
+        with patch("drive_admin.drive_accounts", return_value=[{"name": "drive1"}]), patch(
+            "drive_admin.refresh_token", return_value="access-token"
+        ), patch("drive_admin.dashboard_request", side_effect=dashboard), patch(
+            "drive_admin.transfer_drive_recording_to_github"
+        ) as transfer:
+            transfer_all_drive_recordings_to_github("copy")
+
+        self.assertEqual(transfer.call_count, 200)
+        self.assertEqual(transfer.call_args_list[0].args[0], "drive_file_10001")
+        self.assertEqual(transfer.call_args_list[-1].args[0], "drive_file_10200")
+        self.assertTrue(any("drive_account=drive1" in path for path in requests))
+        self.assertTrue(any("after=drive_file_10200" in path for path in requests))
+        self.assertTrue(all(call.args[1] == "copy" for call in transfer.call_args_list))
+
+    def test_github_migration_batch_caps_items_and_reports_resume_cursor(self):
+        recordings = [
+            {"drive_id": f"drive_file_1000{index}", "filename": f"part{index:03}.mp4"}
+            for index in range(1, 4)
+        ]
+        requests = []
+        output = io.StringIO()
+
+        def dashboard(path, method="GET", body=None):
+            requests.append(path)
+            if path == "/api/internal/held":
+                return {"held": []}
+            return {"recordings": recordings}
+
+        with patch("drive_admin.drive_accounts", return_value=[{"name": "drive1"}]), patch(
+            "drive_admin.refresh_token", return_value="access-token"
+        ), patch("drive_admin.dashboard_request", side_effect=dashboard), patch(
+            "drive_admin.transfer_drive_recording_to_github"
+        ) as transfer, redirect_stdout(output):
+            transfer_drive_recordings_batch("drive1", "", 2, "copy")
+
+        self.assertEqual(transfer.call_count, 2)
+        self.assertIn("NEXT_DRIVE_ID=drive_file_10002", output.getvalue())
+        self.assertTrue(any("drive_account=drive1" in path for path in requests))
+        self.assertFalse(any("after=" in path for path in requests))
+
+    def test_github_migration_batch_skips_oversized_file_without_blocking_later_files(self):
+        recordings = [
+            {"drive_id": "drive_file_10001", "filename": "oversized.mp4"},
+            {"drive_id": "drive_file_10002", "filename": "part002.mp4"},
+        ]
+        output = io.StringIO()
+
+        def dashboard(path, method="GET", body=None):
+            return {"held": []} if path == "/api/internal/held" else {"recordings": recordings}
+
+        with patch("drive_admin.drive_accounts", return_value=[{"name": "drive1"}]), patch(
+            "drive_admin.refresh_token", return_value="access-token"
+        ), patch("drive_admin.dashboard_request", side_effect=dashboard), patch(
+            "drive_admin.transfer_drive_recording_to_github",
+            side_effect=[
+                GitHubStorageError(
+                    "This recording exceeds GitHub's 2 GiB per-file limit"
+                ),
+                None,
+            ],
+        ) as transfer, redirect_stdout(output):
+            transfer_drive_recordings_batch("drive1", "", 10, "copy")
+
+        self.assertEqual(transfer.call_count, 2)
+        self.assertIn("skipped_oversized=1", output.getvalue())
+        self.assertIn("NEXT_DRIVE_ID=drive_file_10002", output.getvalue())
+
+    def test_github_migration_batch_resume_cursor_does_not_skip_failed_file(self):
+        recordings = [
+            {"drive_id": "drive_file_10001", "filename": "part001.mp4"},
+            {"drive_id": "drive_file_10002", "filename": "part002.mp4"},
+        ]
+        output = io.StringIO()
+
+        def dashboard(path, method="GET", body=None):
+            return {"held": []} if path == "/api/internal/held" else {"recordings": recordings}
+
+        with patch("drive_admin.drive_accounts", return_value=[{"name": "drive1"}]), patch(
+            "drive_admin.refresh_token", return_value="access-token"
+        ), patch("drive_admin.dashboard_request", side_effect=dashboard), patch(
+            "drive_admin.transfer_drive_recording_to_github",
+            side_effect=[None, RuntimeError("temporary network issue")],
+        ), redirect_stdout(output), self.assertRaisesRegex(RuntimeError, "batch stopped"):
+            transfer_drive_recordings_batch("drive1", "", 10, "copy")
+
+        self.assertIn("failed Drive ID=drive_file_10002", output.getvalue())
+        self.assertIn("NEXT_DRIVE_ID=drive_file_10001", output.getvalue())
+
+    def test_move_deletes_drive_only_after_github_copy_is_registered(self):
+        recording = {
+            "drive_id": "drive_file_12345",
+            "username": "alice",
+            "room_id": "room",
+            "started_at": "20261108_120000",
+            "part_number": 1,
+            "filename": "part001.mp4",
+            "duration_seconds": 30,
+            "drive_account": "drive1",
+        }
+
+        def download(_file_id, _token, path):
+            Path(path).write_bytes(b"video")
+
+        with patch("drive_admin.drive_file", return_value={
+            "id": recording["drive_id"],
+            "name": recording["filename"],
+            "size": "5",
+            "trashed": False,
+        }), patch("drive_admin.download_drive_recording", side_effect=download), patch(
+            "drive_admin.dashboard_request", return_value={"held": []}
+        ), patch("drive_admin.held_upload") as upload, patch(
+            "drive_admin.delete_recording"
+        ) as delete:
+            transfer_drive_recording_to_github(
+                recording["drive_id"],
+                "move",
+                recording=recording,
+                token="access-token",
+            )
+
+        upload.assert_called_once()
+        delete.assert_called_once_with(recording["drive_id"], "access-token")
+
+    def test_failed_github_upload_keeps_drive_source(self):
+        recording = {
+            "drive_id": "drive_file_12345",
+            "username": "alice",
+            "room_id": "room",
+            "started_at": "20261108_120000",
+            "part_number": 1,
+            "filename": "part001.mp4",
+            "duration_seconds": 30,
+            "drive_account": "drive1",
+        }
+
+        def download(_file_id, _token, path):
+            Path(path).write_bytes(b"video")
+
+        with patch("drive_admin.drive_file", return_value={
+            "id": recording["drive_id"],
+            "name": recording["filename"],
+            "size": "5",
+            "trashed": False,
+        }), patch("drive_admin.download_drive_recording", side_effect=download), patch(
+            "drive_admin.dashboard_request", return_value={"held": []}
+        ), patch("drive_admin.held_upload", side_effect=RuntimeError("GitHub unavailable")), patch(
+            "drive_admin.delete_recording"
+        ) as delete, self.assertRaisesRegex(RuntimeError, "GitHub unavailable"):
+            transfer_drive_recording_to_github(
+                recording["drive_id"],
+                "move",
+                recording=recording,
+                token="access-token",
+            )
+
+        delete.assert_not_called()
+
     def test_dashboard_request_uses_ingest_bearer_token(self):
         with patch.dict(
             os.environ,

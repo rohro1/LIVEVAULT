@@ -73,7 +73,7 @@
           <div class="section-title">
             <div>
               <h2>GitHub video library</h2>
-              <p>New recordings upload to GitHub only. Copy or move videos to Drive here whenever you choose.</p>
+              <p>New recordings upload to GitHub only. Use the shared filters in the Recordings section below to search and sort both libraries. Copy or move videos to Drive here whenever you choose.</p>
             </div>
             <div class="row-actions">
               <button id="held-copy-all" class="secondary" type="button" disabled>Copy all to Drive</button>
@@ -107,15 +107,25 @@
                 <tr>
                   <th>Account</th>
                   <th>Started (New York)</th>
+                  <th>Uploaded (New York)</th>
                   <th>Part</th>
                   <th>Size</th>
+                  <th>GitHub file</th>
                   <th>Duration</th>
-                  <th>Stored (New York)</th>
+                  <th>Details</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody id="held-body"></tbody>
             </table>
+            <nav id="held-pagination" class="recordings-pagination" aria-label="GitHub recording pages">
+              <button class="secondary" data-page-action="first" type="button">First</button>
+              <button class="secondary" data-page-action="previous" type="button">Previous</button>
+              <span id="held-page" aria-live="polite"></span>
+              <button class="secondary" data-page-action="next" type="button">Next</button>
+              <button class="secondary" data-page-action="last" type="button">Last</button>
+              <output id="held-count" aria-live="polite"></output>
+            </nav>
           </div>
         </section>
 
@@ -148,6 +158,21 @@
             </div>
             <p id="storage-updated" class="storage-updated"></p>
           </div>
+          <div class="row-actions">
+            <button id="drive-copy-all-to-github" class="secondary" type="button">
+              Copy all tracked recordings to GitHub
+            </button>
+            <button id="drive-move-all-to-github" class="secondary" type="button">
+              Move all tracked recordings to GitHub
+            </button>
+          </div>
+          <p class="storage-updated">
+            Bulk transfer covers LIVEVAULT recordings listed in this dashboard across configured
+            Drive accounts, not unrelated files elsewhere in Drive. Copy keeps Drive originals.
+            Move deletes each Drive original only after the GitHub copy is uploaded and registered.
+            Oversized or failed files stay in Drive. The transfer runs in GitHub Actions; check its
+            workflow logs for per-file results.
+          </p>
         </section>
 
                 <section class="panel" id="player-panel">
@@ -193,6 +218,8 @@
               <h2>Recordings</h2>
               <p>Browse all verified Drive uploads 15 at a time. Combine column
                 filters, search all fields, and sort by start or upload date.
+                These filters and sorting options also apply to the GitHub library above;
+                the Drive-account filter applies only to Drive.
                 Organize Drive folders creates missing account folders and
                 consolidates duplicates; recordings stay in Drive when an
                 account is removed.</p>

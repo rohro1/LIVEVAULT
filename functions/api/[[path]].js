@@ -148,16 +148,18 @@ function newYorkDateBoundary(value) {
   return new Date(candidate).toISOString();
 }
 
-function recordingFilters(searchParams) {
+function recordingFilters(searchParams, source = "drive") {
   const clauses = [];
   const bindings = [];
+  const isGitHub = source === "github";
+  const storageIdColumn = isGitHub ? "object_key" : "drive_id";
   const account = searchParams.get("account") || "";
   if (account) {
     clauses.push("username = ?");
     bindings.push(trackedUsername(account));
   }
   const driveAccount = searchParams.get("drive_account") || "";
-  if (driveAccount) {
+  if (driveAccount && !isGitHub) {
     clauses.push("drive_account = ?");
     bindings.push(driveAccountName(driveAccount));
   }
@@ -241,7 +243,7 @@ function recordingFilters(searchParams) {
   const drive = (searchParams.get("drive") || "").trim();
   if (drive.length > 100) throw new HttpError(400, "Drive filter is too long");
   if (drive) {
-    clauses.push("(instr(lower(filename), lower(?)) > 0 OR instr(lower(drive_id), lower(?)) > 0)");
+    clauses.push(`(instr(lower(filename), lower(?)) > 0 OR instr(lower(${storageIdColumn}), lower(?)) > 0)`);
     bindings.push(drive, drive);
   }
 
@@ -269,9 +271,10 @@ function recordingFilters(searchParams) {
       "created_at",
       "part_number",
       "filename",
-      "drive_id",
+      storageIdColumn,
       "file_size",
       "duration_seconds",
+      ...(isGitHub ? ["reason"] : []),
     ];
     clauses.push(`(${searchableColumns
       .map((column) => `instr(lower(CAST(COALESCE(${column}, '') AS TEXT)), lower(?)) > 0`)
@@ -281,10 +284,10 @@ function recordingFilters(searchParams) {
 
   const sort = searchParams.get("sort") || "uploaded_desc";
   const sortExpressions = {
-    started_desc: "started_at DESC, username ASC, part_number ASC, drive_id DESC",
-    started_asc: "started_at ASC, username ASC, part_number ASC, drive_id ASC",
-    uploaded_desc: "created_at DESC, drive_id DESC",
-    uploaded_asc: "created_at ASC, drive_id ASC",
+    started_desc: `started_at DESC, username ASC, part_number ASC, ${storageIdColumn} DESC`,
+    started_asc: `started_at ASC, username ASC, part_number ASC, ${storageIdColumn} ASC`,
+    uploaded_desc: `created_at DESC, ${storageIdColumn} DESC`,
+    uploaded_asc: `created_at ASC, ${storageIdColumn} ASC`,
   };
   if (!Object.hasOwn(sortExpressions, sort)) {
     throw new HttpError(400, "Recording sort order is invalid");
@@ -1489,8 +1492,29 @@ async function heldSessionRoute(request, env, path) {
   const method = request.method;
   if (path === "/api/held" && method === "GET") {
     const stored = await listHeld(env, true);
-    const held = stored.map(({ asset_id: _hidden, ...item }) => item);
-    return json({ held, storage: await heldStorageStatus(env, stored) });
+    const filters = recordingFilters(new URL(request.url).searchParams, "github");
+    const totalResult = await env.DB.prepare(
+      `SELECT COUNT(*) AS count FROM held_recordings ${filters.where}`,
+    ).bind(...filters.bindings).first();
+    const total = Number(totalResult?.count || 0);
+    const pages = Math.ceil(total / 15);
+    const page = Math.min(filters.requestedPage, Math.max(1, pages));
+    const rows = await env.DB.prepare(
+      `SELECT id, username, room_id, started_at, part_number, filename, file_size,
+              duration_seconds, reason, created_at
+       FROM held_recordings ${filters.where}
+       ORDER BY ${filters.sortExpression}
+       LIMIT ? OFFSET ?`,
+    ).bind(...filters.bindings, 15, (page - 1) * 15).all();
+    const held = (rows.results || []).map(({ asset_id: _hidden, ...item }) => item);
+    return json({
+      held,
+      total,
+      page,
+      page_size: 15,
+      pages,
+      storage: await heldStorageStatus(env, stored),
+    });
   }
   if (path === "/api/held/copy-all" && method === "POST") {
     requireSameOrigin(request);
@@ -1533,6 +1557,31 @@ async function handle(request, env) {
   if (path === "/api/login" && request.method === "POST") return login(request, env);
   if (path === "/api/internal/recordings" && request.method === "POST") {
     return internalRecording(request, env);
+  }
+  if (
+    path === "/api/internal/recordings/transfer-to-github" &&
+    request.method === "GET"
+  ) {
+    await internalAuthorized(request, env);
+    const searchParams = new URL(request.url).searchParams;
+    const driveAccount = driveAccountName(searchParams.get("drive_account") || "drive1");
+    const after = searchParams.get("after") || "";
+    if (after && !/^[A-Za-z0-9_-]{10,200}$/.test(after)) {
+      throw new HttpError(400, "Drive recording cursor is invalid");
+    }
+    const clauses = ["drive_account = ?"];
+    const bindings = [driveAccount];
+    if (after) {
+      clauses.push("drive_id > ?");
+      bindings.push(after);
+    }
+    const rows = await env.DB.prepare(
+      `SELECT drive_id, username, room_id, started_at, part_number, filename,
+              file_size, duration_seconds, drive_account
+       FROM recordings WHERE ${clauses.join(" AND ")}
+       ORDER BY drive_id ASC LIMIT 200`,
+    ).bind(...bindings).all();
+    return json({ recordings: rows.results || [] });
   }
   if (path === "/api/internal/accounts" && request.method === "GET") {
     await internalAuthorized(request, env);
@@ -1971,6 +2020,15 @@ async function handle(request, env) {
     ).bind(driveId).first();
     if (!recording) throw new HttpError(404, "Recording was not found");
     await dispatchDriveMaintenance(env, "delete", driveId);
+    return json({ ok: true, queued: true }, 202);
+  }
+  if (path === "/api/recordings/transfer-to-github-all" && request.method === "POST") {
+    requireSameOrigin(request);
+    const body = await readJson(request);
+    if (body.mode !== "copy" && body.mode !== "move") {
+      throw new HttpError(400, "Transfer mode must be copy or move");
+    }
+    await dispatchDriveMaintenance(env, "drive-to-github-all", null, body.mode);
     return json({ ok: true, queued: true }, 202);
   }
   const transferToGitHub = path.match(

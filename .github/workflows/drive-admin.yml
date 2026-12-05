@@ -16,6 +16,8 @@ on:
           - held-to-drive
           - held-delete
           - drive-to-github
+          - drive-to-github-all
+          - drive-to-github-batch
       drive_id:
         description: Verified Drive file ID or held-video ID (for single-item operations)
         required: false
@@ -28,6 +30,20 @@ on:
         options:
           - copy
           - move
+      drive_account:
+        description: Drive account to migrate in a bounded batch
+        required: false
+        default: drive1
+        type: string
+      after_drive_id:
+        description: Resume after the last successful Drive ID; leave blank if the log says (start)
+        required: false
+        type: string
+      max_recordings:
+        description: Maximum recordings in this batch (1-100)
+        required: false
+        default: 10
+        type: number
 permissions:
   contents: write
 concurrency:
@@ -36,7 +52,7 @@ concurrency:
 jobs:
   drive-admin:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: ${{ (inputs.action == 'drive-to-github-all' || inputs.action == 'drive-to-github-batch') && 360 || 180 }}
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_REPOSITORY: ${{ github.repository }}
@@ -61,4 +77,7 @@ jobs:
           ACTION: ${{ inputs.action || 'storage-usage' }}
           DRIVE_ID: ${{ inputs.drive_id }}
           TRANSFER_MODE: ${{ inputs.transfer_mode || 'copy' }}
+          DRIVE_ACCOUNT: ${{ inputs.drive_account || 'drive1' }}
+          AFTER_DRIVE_ID: ${{ inputs.after_drive_id }}
+          MAX_RECORDINGS: ${{ inputs.max_recordings }}
         run: python3 engine/drive_admin.py "$ACTION" "$DRIVE_ID"

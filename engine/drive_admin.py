@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -28,7 +29,11 @@ from record import (
     recording_folder_id,
     refresh_token,
 )
-from github_storage import delete_release_asset, download_release_asset
+from github_storage import (
+    MAX_ASSET_BYTES,
+    delete_release_asset,
+    download_release_asset,
+)
 
 
 def dashboard_request(path, method="GET", body=None):
@@ -614,24 +619,56 @@ def download_drive_recording(file_id, token, destination):
         ) from None
 
 
-def transfer_drive_recording_to_github(file_id, mode):
+def recording_identity(recording):
+    return (
+        recording.get("username"),
+        recording.get("room_id"),
+        recording.get("started_at"),
+        recording.get("part_number"),
+    )
+
+
+def recordings_by_identity(recordings):
+    grouped = {}
+    for recording in recordings:
+        grouped.setdefault(recording_identity(recording), []).append(recording)
+    return grouped
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.digest()
+
+
+def transfer_drive_recording_to_github(
+    file_id,
+    mode,
+    recording=None,
+    token=None,
+    held_by_identity=None,
+):
     if mode not in {"copy", "move"}:
         raise ValueError("Transfer mode must be copy or move")
     if not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", file_id):
         raise ValueError("Invalid Google Drive file ID")
-    recording = dashboard_request(
-        "/api/internal/recordings/" + urllib.parse.quote(file_id, safe="")
-    )
+    if recording is None:
+        recording = dashboard_request(
+            "/api/internal/recordings/" + urllib.parse.quote(file_id, safe="")
+        )
     if recording.get("drive_id") != file_id:
         raise RuntimeError("Dashboard recording did not match the requested Drive file")
-    account_name = recording.get("drive_account") or "drive1"
-    account = next(
-        (candidate for candidate in drive_accounts() if candidate["name"] == account_name),
-        None,
-    )
-    if not account:
-        raise RuntimeError(f"Drive account {account_name} is not configured")
-    token = refresh_token(account)
+    if token is None:
+        account_name = recording.get("drive_account") or "drive1"
+        account = next(
+            (candidate for candidate in drive_accounts() if candidate["name"] == account_name),
+            None,
+        )
+        if not account:
+            raise RuntimeError(f"Drive account {account_name} is not configured")
+        token = refresh_token(account)
     metadata = drive_file(file_id, token)
     if (
         metadata.get("id") != file_id
@@ -645,12 +682,38 @@ def transfer_drive_recording_to_github(file_id, mode):
         expected_size = 0
     if expected_size <= 0:
         raise RuntimeError("Google Drive did not report a valid video size")
+    if expected_size > MAX_ASSET_BYTES:
+        raise GitHubStorageError(
+            "This recording exceeds GitHub's 2 GiB per-file limit; "
+            "the Drive original was left untouched"
+        )
 
+    if held_by_identity is None:
+        held_by_identity = recordings_by_identity(
+            dashboard_request("/api/internal/held").get("held", [])
+        )
     with tempfile.TemporaryDirectory(prefix="livevault-drive-to-github-") as temp_dir:
         path = Path(temp_dir) / recording["filename"]
         download_drive_recording(file_id, token, path)
         if path.stat().st_size != expected_size:
             raise RuntimeError("Downloaded Drive video size did not match its metadata")
+        source_digest = file_sha256(path)
+        for held in held_by_identity.get(recording_identity(recording), []):
+            if int(held.get("file_size", 0)) != expected_size:
+                continue
+            existing_path = Path(temp_dir) / "existing-github-copy.mp4"
+            download_release_asset(int(held["asset_id"]), existing_path)
+            if (
+                existing_path.stat().st_size == expected_size
+                and file_sha256(existing_path) == source_digest
+            ):
+                print(
+                    f"RESULT: verified matching GitHub copy already exists "
+                    f"for {recording['filename']}"
+                )
+                if mode == "move":
+                    delete_recording(file_id, token)
+                return
         held_upload(
             path,
             recording["filename"],
@@ -665,6 +728,181 @@ def transfer_drive_recording_to_github(file_id, mode):
     if mode == "move":
         delete_recording(file_id, token)
     print(f"RESULT: recording transferred from Drive to GitHub ({mode})")
+
+
+def transfer_all_drive_recordings_to_github(mode):
+    if mode not in {"copy", "move"}:
+        raise ValueError("Transfer mode must be copy or move")
+    held = dashboard_request("/api/internal/held").get("held", [])
+    held_by_identity = recordings_by_identity(held)
+    transferred = 0
+    failed = 0
+    checked = 0
+
+    for account in drive_accounts():
+        account_name = account["name"]
+        print(f"RESULT: starting Drive-to-GitHub migration for {account_name} ({mode})")
+        try:
+            token = refresh_token(account)
+        except (APIError, NetworkError, OSError, RuntimeError, ValueError) as error:
+            failed += 1
+            print(
+                f"WARNING: Drive account {account_name} could not be opened; "
+                f"its recordings were not changed ({type(error).__name__})"
+            )
+            continue
+
+        after = None
+        while True:
+            parameters = {"drive_account": account_name}
+            if after:
+                parameters["after"] = after
+            path = "/api/internal/recordings/transfer-to-github?" + urllib.parse.urlencode(
+                parameters
+            )
+            page = dashboard_request(path).get("recordings", [])
+            if not isinstance(page, list):
+                raise RuntimeError("Dashboard returned an invalid Drive recording list")
+            if not page:
+                break
+
+            for recording in page:
+                checked += 1
+                file_id = recording.get("drive_id")
+                try:
+                    if not isinstance(file_id, str):
+                        raise ValueError("Dashboard returned a recording without a Drive ID")
+                    transfer_drive_recording_to_github(
+                        file_id,
+                        mode,
+                        recording=recording,
+                        token=token,
+                        held_by_identity=held_by_identity,
+                    )
+                    transferred += 1
+                except (
+                    APIError,
+                    GitHubStorageError,
+                    KeyError,
+                    NetworkError,
+                    OSError,
+                    RuntimeError,
+                    TypeError,
+                    ValueError,
+                ) as error:
+                    failed += 1
+                    filename = recording.get("filename", "unidentified recording")
+                    print(
+                        f"WARNING: could not transfer {filename} from "
+                        f"{account_name}; source remains in Drive ({error})"
+                    )
+
+            after = page[-1].get("drive_id")
+            if not isinstance(after, str) or len(page) < 200:
+                break
+
+    print(
+        f"RESULT: Drive-to-GitHub migration complete; mode={mode}; "
+        f"processed={checked}; transferred_or_verified={transferred}; failed={failed}"
+    )
+    if failed:
+        raise RuntimeError(
+            f"{failed} Drive recording(s) could not be transferred; "
+            "failed source files were left in Drive. See warnings above."
+        )
+
+
+def transfer_drive_recordings_batch(drive_account, after, max_recordings, mode):
+    if mode not in {"copy", "move"}:
+        raise ValueError("Transfer mode must be copy or move")
+    if not isinstance(max_recordings, int) or not 1 <= max_recordings <= 100:
+        raise ValueError("Batch size must be from 1 to 100 recordings")
+    if after and not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", after):
+        raise ValueError("Invalid Drive recording cursor")
+
+    account = next(
+        (candidate for candidate in drive_accounts() if candidate["name"] == drive_account),
+        None,
+    )
+    if not account:
+        raise ValueError(f"Drive account {drive_account} is not configured")
+
+    held_by_identity = recordings_by_identity(
+        dashboard_request("/api/internal/held").get("held", [])
+    )
+    token = refresh_token(account)
+    parameters = {"drive_account": drive_account}
+    if after:
+        parameters["after"] = after
+    path = "/api/internal/recordings/transfer-to-github?" + urllib.parse.urlencode(parameters)
+    recordings = dashboard_request(path).get("recordings", [])
+    if not isinstance(recordings, list):
+        raise RuntimeError("Dashboard returned an invalid Drive recording list")
+
+    cursor = after
+    processed = 0
+    skipped_too_large = []
+    failed = False
+    checked = 0
+    for recording in recordings[:max_recordings]:
+        file_id = recording.get("drive_id")
+        try:
+            if not isinstance(file_id, str):
+                raise ValueError("Dashboard returned a recording without a Drive ID")
+            transfer_drive_recording_to_github(
+                file_id,
+                mode,
+                recording=recording,
+                token=token,
+                held_by_identity=held_by_identity,
+            )
+        except (
+            APIError,
+            GitHubStorageError,
+            KeyError,
+            NetworkError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as error:
+            if (
+                isinstance(error, GitHubStorageError)
+                and "exceeds GitHub's 2 GiB per-file limit" in str(error)
+                and isinstance(file_id, str)
+            ):
+                skipped_too_large.append(file_id)
+                cursor = file_id
+                checked += 1
+                print(
+                    f"WARNING: skipped oversized recording "
+                    f"{recording.get('filename', 'unidentified recording')}; "
+                    "the source remains in Drive"
+                )
+                continue
+            failed = True
+            print(
+                f"WARNING: batch stopped at {recording.get('filename', 'unidentified recording')} "
+                f"({type(error).__name__}); failed Drive ID={file_id or 'unknown'}; "
+                "source remains in Drive"
+            )
+            break
+        cursor = file_id
+        processed += 1
+        checked += 1
+
+    has_more = failed or len(recordings) > checked or len(recordings) == 200
+    print(
+        f"RESULT: batch complete; account={drive_account}; mode={mode}; "
+        f"transferred_or_verified={processed}; skipped_oversized={len(skipped_too_large)}; "
+        f"has_more={str(has_more).lower()}; "
+        f"NEXT_DRIVE_ID={cursor or '(start)'}"
+    )
+    if failed:
+        raise RuntimeError(
+            "Drive-to-GitHub batch stopped on a failed recording. Resume from the "
+            "reported NEXT_DRIVE_ID; the failed source was left in Drive."
+        )
 
 
 def transfer_held_recordings_to_drive(held_id=None, mode="move"):
@@ -839,6 +1077,21 @@ def main():
         return
     if action == "drive-to-github" and drive_id:
         transfer_drive_recording_to_github(drive_id, transfer_mode)
+        return
+    if action == "drive-to-github-all" and not drive_id:
+        transfer_all_drive_recordings_to_github(transfer_mode)
+        return
+    if action == "drive-to-github-batch" and not drive_id:
+        try:
+            max_recordings = int(os.environ.get("MAX_RECORDINGS") or "10")
+        except ValueError:
+            raise ValueError("Batch size must be a whole number from 1 to 100") from None
+        transfer_drive_recordings_batch(
+            os.environ.get("DRIVE_ACCOUNT", "drive1"),
+            os.environ.get("AFTER_DRIVE_ID", ""),
+            max_recordings,
+            transfer_mode,
+        )
         return
     accounts = drive_accounts()
     accounts_by_name = {account["name"]: account for account in accounts}
