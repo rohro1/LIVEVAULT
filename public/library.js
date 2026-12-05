@@ -10,7 +10,7 @@
       <div class="section-title">
         <div>
           <h2>Drive to GitHub transfer</h2>
-          <p>Copy tracked Drive recordings that are not in GitHub yet. Existing files are skipped; Drive originals stay in place. Use Drive's bulk action for unlisted LIVEVAULT files.</p>
+          <p>Copy tracked Drive recordings that are not in GitHub yet. Older Drive-matched GitHub videos count as already present and are skipped; Drive originals stay in place. Use Drive's bulk action for unlisted LIVEVAULT files.</p>
         </div>
         <div class="row-actions">
           <button id="gh-open-picker" type="button">Copy from Drive</button>

@@ -79,6 +79,20 @@ test("pages registered GitHub-only recordings for transfer cross-checks", async 
   assert.deepEqual(query.bindings, ["held_000000000000000000000001"]);
 });
 
+test("provides complete Drive identity fields to the transfer worker", async () => {
+  const DB = createDatabase();
+  const response = await onRequest({
+    request: new Request("https://dashboard.example/api/gh/internal/recordings", {
+      headers: { Authorization: "Bearer dashboard-token" },
+    }),
+    env: { DB, DASHBOARD_API_TOKEN: "dashboard-token" },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { recordings: [] });
+  assert.match(DB.queries.at(-1).sql, /SELECT drive_id, username, room_id, started_at, part_number, filename, file_size FROM recordings/);
+});
+
 test("indexes already-present GitHub assets received in batches", async () => {
   const DB = createDatabase();
   const assets = [53, 54].map((assetId) => ({

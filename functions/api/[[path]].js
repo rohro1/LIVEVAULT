@@ -1493,8 +1493,20 @@ async function heldSessionRoute(request, env, path) {
   if (path === "/api/held" && method === "GET") {
     const stored = await listHeld(env, true);
     const filters = recordingFilters(new URL(request.url).searchParams, "github");
+    const driveMatched = `NOT EXISTS (
+      SELECT 1 FROM recordings r
+      WHERE r.username = held_recordings.username
+        AND r.room_id = held_recordings.room_id
+        AND r.started_at = held_recordings.started_at
+        AND r.part_number = held_recordings.part_number
+        AND r.filename = held_recordings.filename
+        AND r.file_size = held_recordings.file_size
+    )`;
+    const visibleWhere = filters.where
+      ? `${filters.where} AND ${driveMatched}`
+      : `WHERE ${driveMatched}`;
     const totalResult = await env.DB.prepare(
-      `SELECT COUNT(*) AS count FROM held_recordings ${filters.where}`,
+      `SELECT COUNT(*) AS count FROM held_recordings ${visibleWhere}`,
     ).bind(...filters.bindings).first();
     const total = Number(totalResult?.count || 0);
     const pages = Math.ceil(total / 15);
@@ -1502,7 +1514,7 @@ async function heldSessionRoute(request, env, path) {
     const rows = await env.DB.prepare(
       `SELECT id, username, room_id, started_at, part_number, filename, file_size,
               duration_seconds, reason, created_at
-       FROM held_recordings ${filters.where}
+       FROM held_recordings ${visibleWhere}
        ORDER BY ${filters.sortExpression}
        LIMIT ? OFFSET ?`,
     ).bind(...filters.bindings, 15, (page - 1) * 15).all();

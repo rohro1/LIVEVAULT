@@ -485,8 +485,8 @@ async function internal(request, env, path, url) {
   if (path === "/api/gh/internal/recordings" && request.method === "GET") {
     const after = url.searchParams.get("after") || "";
     const rows = after
-      ? await env.DB.prepare(`SELECT drive_id, username, started_at, filename, file_size FROM recordings WHERE drive_id > ? ORDER BY drive_id ASC LIMIT 200`).bind(after).all()
-      : await env.DB.prepare(`SELECT drive_id, username, started_at, filename, file_size FROM recordings ORDER BY drive_id ASC LIMIT 200`).all();
+      ? await env.DB.prepare(`SELECT drive_id, username, room_id, started_at, part_number, filename, file_size FROM recordings WHERE drive_id > ? ORDER BY drive_id ASC LIMIT 200`).bind(after).all()
+      : await env.DB.prepare(`SELECT drive_id, username, room_id, started_at, part_number, filename, file_size FROM recordings ORDER BY drive_id ASC LIMIT 200`).all();
     return json({ recordings: rows.results || [] });
   }
   if (path === "/api/gh/internal/held" && request.method === "GET") {

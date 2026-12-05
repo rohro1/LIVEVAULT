@@ -791,9 +791,9 @@ function renderHeld(data) {
 
   heldBody.replaceChildren();
   heldSummary.textContent = data.total
-    ? `${data.total} GitHub video(s) match the current filters (${formatBytes(totalBytes)} tracked library total). Bulk copy/move buttons apply to the entire library, not just these results.`
+    ? `${data.total} GitHub-only video(s) match the current filters. Drive-matched videos are counted in the transfer plan; storage totals and bulk copy/move actions cover the entire GitHub library.`
     : Number(storage.item_count)
-      ? `No GitHub videos match the current filters; ${storage.item_count} are stored. Bulk copy/move buttons still apply to the entire library.`
+      ? `No GitHub-only videos match these filters; ${storage.item_count} GitHub video(s) are stored. Drive-matched videos count in the transfer plan; bulk copy/move actions cover the entire library.`
       : "No videos are currently stored in GitHub.";
   heldCopyAll.disabled = heldStoredCount === 0;
   heldMoveAll.disabled = heldStoredCount === 0;

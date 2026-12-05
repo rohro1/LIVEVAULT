@@ -43,6 +43,20 @@ function createDatabase(initialAccounts = [], initialRecordings = [], initialHel
   ]));
   const recordings = new Map(initialRecordings.map((recording) => [recording.drive_id, recording]));
   const heldRecordings = new Map(initialHeldRecordings.map((item) => [item.id, item]));
+  const visibleHeldRows = (sql) => {
+    let rows = [...heldRecordings.values()];
+    if (sql.includes("NOT EXISTS (") && sql.includes("FROM recordings r")) {
+      rows = rows.filter((item) => ![...recordings.values()].some((recording) =>
+        recording.username === item.username &&
+        recording.room_id === item.room_id &&
+        recording.started_at === item.started_at &&
+        recording.part_number === item.part_number &&
+        recording.filename === item.filename &&
+        recording.file_size === item.file_size,
+      ));
+    }
+    return rows;
+  };
   const dashboardSettings = new Map();
   const activity = [];
   const queries = [];
@@ -120,7 +134,7 @@ function createDatabase(initialAccounts = [], initialRecordings = [], initialHel
             return heldRecordings.has(values[0]) ? { id: values[0] } : null;
           }
           if (sql.includes("SELECT COUNT(*) AS count FROM held_recordings")) {
-            return { count: heldRecordings.size };
+            return { count: visibleHeldRows(sql).length };
           }
           if (sql.includes(
             "SELECT COUNT(*) AS count FROM recordings WHERE duration_seconds IS NULL",
@@ -139,7 +153,7 @@ function createDatabase(initialAccounts = [], initialRecordings = [], initialHel
         },
         async all() {
           if (sql.includes("FROM held_recordings") && !sql.includes("UNION")) {
-            const rows = [...heldRecordings.values()];
+            const rows = visibleHeldRows(sql);
             return {
               results: sql.includes("WHERE username = ?")
                 ? rows.filter((item) => item.username === values[0])
@@ -1429,6 +1443,54 @@ test("GitHub recordings share Drive filters, sort order, and paginated metadata"
     "part002",
     90,
   ]);
+});
+
+test("GitHub-only list excludes videos that match Drive records", async () => {
+  const driveRecording = {
+    drive_id: "drive_file_12345",
+    username: "alice",
+    room_id: "room",
+    started_at: "20261108_120000",
+    part_number: 1,
+    filename: "alice_room_20261108_120000_part001.mp4",
+    file_size: 2048,
+  };
+  const heldDriveCopy = {
+    id: `held_${"2".repeat(24)}`,
+    asset_id: "12345",
+    ...driveRecording,
+    reason: "Copied from Google Drive",
+    created_at: "2026-11-08T17:00:00.000Z",
+  };
+  const newHeldRecording = {
+    id: `held_${"3".repeat(24)}`,
+    asset_id: "12346",
+    username: "alice",
+    room_id: "new-room",
+    started_at: "20261201_120000",
+    part_number: 1,
+    filename: "alice_new-room_20261201_120000_part001.mp4",
+    file_size: 4096,
+    duration_seconds: 30,
+    reason: "New GitHub recording",
+    created_at: "2026-12-01T17:00:00.000Z",
+  };
+  const database = createDatabase([], [driveRecording], [heldDriveCopy, newHeldRecording]);
+  const env = createEnvironment(database);
+  env.GITHUB_PAT = "";
+
+  const response = await listHeldRecordings(env);
+  const result = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(result.total, 1);
+  assert.deepEqual(result.held.map(({ id }) => id), [newHeldRecording.id]);
+  assert.equal(result.storage.item_count, 2);
+  const pageQuery = database.queries.find((query) =>
+    query.sql.includes("FROM held_recordings") && query.sql.includes("LIMIT ? OFFSET ?")
+  );
+  assert.match(pageQuery.sql, /NOT EXISTS \(\s*SELECT 1 FROM recordings r/);
+  assert.match(pageQuery.sql, /r\.file_size = held_recordings\.file_size/);
 });
 
 test("GitHub storage status reports tracked use without exposing asset IDs", async () => {

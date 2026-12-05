@@ -57,7 +57,7 @@
   show(location.hash.slice(1) || "accounts", false);
 
   // Table helpers: mobile card labels + filter toggle
-  for (const id of ["recordings", "gh-recordings"]) {
+  for (const id of ["recordings", "gh-recordings", "held-body"]) {
     const body = document.getElementById(id);
     const table = body ? body.closest("table") : null;
     if (!table) continue;
