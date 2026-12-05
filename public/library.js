@@ -10,22 +10,22 @@
       <div class="section-title">
         <div>
           <h2>Drive to GitHub transfer</h2>
-          <p>Copy recordings that are in Google Drive but not yet in your GitHub library.</p>
+          <p>Copy tracked Drive recordings that are not in GitHub yet. Existing files are skipped; Drive originals stay in place. Use Drive's bulk action for unlisted LIVEVAULT files.</p>
         </div>
         <div class="row-actions">
-          <button id="gh-open-picker" type="button">Move from Drive</button>
+          <button id="gh-open-picker" type="button">Copy from Drive</button>
         </div>
       </div>
       <div class="lv-stats">
         <div class="lv-stat"><b id="gh-stat-github">-</b><span>In GitHub</span></div>
         <div class="lv-stat"><b id="gh-stat-drive">-</b><span>Drive records</span></div>
-        <div class="lv-stat"><b id="gh-stat-pending">-</b><span>Waiting to move</span></div>
+        <div class="lv-stat"><b id="gh-stat-pending">-</b><span>Waiting to copy</span></div>
         <div class="lv-stat"><b id="gh-stat-missing">-</b><span>Unavailable</span></div>
       </div>
       <p id="gh-notice" class="gh-notice" role="status" aria-live="polite"></p>
       <div id="gh-picker" class="gh-picker hidden">
         <div class="gh-picker-head">
-          <strong>Choose accounts to move</strong>
+          <strong>Choose accounts to copy</strong>
           <div class="row-actions">
             <button id="gh-select-all" class="secondary" type="button">Select all</button>
             <button id="gh-select-none" class="secondary" type="button">Clear</button>
@@ -36,7 +36,7 @@
         <div class="row-actions">
           <button id="gh-close-picker" class="secondary" type="button">Close</button>
           <button id="gh-retry-missing" class="secondary" type="button">Retry unavailable</button>
-          <button id="gh-start" type="button">Start transfer</button>
+          <button id="gh-start" type="button">Start copy</button>
         </div>
       </div>
       <div id="gh-job" class="gh-job hidden">
@@ -74,7 +74,7 @@
       <div class="section-title">
         <div>
           <h2>GitHub video library</h2>
-          <p>Recordings stored in GitHub releases, 15 at a time. Combine column filters, search all fields, and sort by start or upload date.</p>
+          <p>Browse GitHub recordings. Search, sorting, and recording filters stay in sync with the Drive Recordings section.</p>
         </div>
         <div class="row-actions">
           <button id="gh-refresh" class="secondary" type="button">Refresh library</button>
@@ -249,8 +249,9 @@
     pageState = { page: data.page, pages: data.pages, total: data.total };
     const chosen = accountFilter.value;
     accountFilter.replaceChildren(new Option("All accounts", ""));
-    for (const username of data.usernames) accountFilter.add(new Option(username, username));
-    accountFilter.value = data.usernames.includes(chosen) ? chosen : "";
+    const usernames = [...new Set([...data.usernames, chosen].filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    for (const username of usernames) accountFilter.add(new Option(username, username));
+    accountFilter.value = chosen;
     if (!data.recordings.length) {
       const row = document.createElement("tr"), cell = document.createElement("td");
       cell.colSpan = 8; cell.className = "empty-state";
@@ -320,6 +321,11 @@
     $("#gh-stat-drive").textContent = String(plan.totals.drive_total);
     $("#gh-stat-pending").textContent = plan.totals.pending ? `${plan.totals.pending} · ${formatBytes(plan.totals.pending_bytes)}` : "0";
     $("#gh-stat-missing").textContent = String(plan.totals.unavailable);
+    if (plan.library_truncated) {
+      showNotice("The GitHub library scan hit its request limit. The transfer worker checks GitHub again and skips files that already exist.", true);
+    } else if (notice.textContent.startsWith("The GitHub library scan hit its request limit.")) {
+      showNotice("");
+    }
   }
   function updateEstimate() {
     if (!plan) return;
@@ -344,7 +350,7 @@
       box.type = "checkbox"; box.value = user.username; box.checked = selected.has(user.username); box.disabled = user.pending === 0;
       const name = document.createElement("span"); name.className = "gh-user-name"; name.textContent = user.username;
       const meta = document.createElement("span"); meta.className = "gh-user-meta";
-      meta.textContent = user.pending ? `${user.pending} to move · ${formatBytes(user.pending_bytes)}` : user.unavailable ? `${user.unavailable} unavailable` : "All in GitHub";
+      meta.textContent = user.pending ? `${user.pending} to copy · ${formatBytes(user.pending_bytes)}` : user.unavailable ? `${user.unavailable} unavailable` : "All in GitHub";
       label.classList.toggle("is-checked", box.checked);
       label.classList.toggle("is-done", user.pending === 0);
       box.addEventListener("change", () => {
@@ -428,7 +434,7 @@
       : status === "queued" ? "Waiting for GitHub to start the transfer worker, usually under a minute."
       : status === "scanning" ? "Counting what is already in GitHub and what is left in Drive."
       : status === "running" ? (job.current_file ? `${job.current_phase || "Working on"} ${job.current_file} (${Math.round(job.current_pct || 0)}%)` : "Starting the next file.")
-      : `${job.done_files} moved, ${job.failed_files} failed, ${job.skipped_files} skipped.`;
+      : `${job.done_files} copied (including files already in GitHub), ${job.failed_files} failed, ${job.skipped_files} skipped.`;
     const run = $("#gh-run-link");
     run.classList.toggle("hidden", !safeUrl(job.run_url));
     if (safeUrl(job.run_url)) run.href = safeUrl(job.run_url);
@@ -465,13 +471,43 @@
     const eventName = filter.type === "search" || filter.type === "number" ? "input" : "change";
     filter.addEventListener(eventName, () => {
       pageState.page = 1;
+      window.dispatchEvent(new CustomEvent("lv:recording-filters", {
+        detail: {
+          source: "github",
+          debounce: eventName === "input",
+          values: Object.fromEntries(filters.filter((item) => item.name !== "drive_account")
+            .map((item) => [item.name, item.value])),
+        },
+      }));
       if (eventName === "input") { clearTimeout(filterTimer); filterTimer = setTimeout(refreshLibrary, 250); }
       else refreshLibrary();
     });
   }
+  let sharedFilterTimer = null;
+  window.addEventListener("lv:recording-filters", (event) => {
+    if (event.detail.source === "github") return;
+    for (const filter of filters) {
+      if (filter.name !== "drive_account" && Object.hasOwn(event.detail.values, filter.name)) {
+        filter.value = event.detail.values[filter.name];
+      }
+    }
+    pageState.page = 1;
+    if (event.detail.debounce) {
+      clearTimeout(sharedFilterTimer);
+      sharedFilterTimer = setTimeout(refreshLibrary, 250);
+    } else refreshLibrary();
+  });
   $("#gh-filter-form").addEventListener("submit", (e) => e.preventDefault());
   $("#gh-clear-filters").addEventListener("click", () => {
     for (const f of filters) f.value = f.name === "sort" ? "uploaded_desc" : "";
+    window.dispatchEvent(new CustomEvent("lv:recording-filters", {
+      detail: {
+        source: "github",
+        debounce: false,
+        values: Object.fromEntries(filters.filter((item) => item.name !== "drive_account")
+          .map((item) => [item.name, item.value])),
+      },
+    }));
     pageState.page = 1; refreshLibrary();
   });
   pagination.addEventListener("click", (event) => {

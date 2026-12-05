@@ -1014,6 +1014,14 @@ for (const filter of recordingFilters) {
   filter.addEventListener(eventName, () => {
     recordingPageState.page = 1;
     heldPageState.page = 1;
+    window.dispatchEvent(new CustomEvent("lv:recording-filters", {
+      detail: {
+        source: "drive",
+        debounce: eventName === "input",
+        values: Object.fromEntries(recordingFilters.filter((item) => item.name !== "drive_account")
+          .map((item) => [item.name, item.value])),
+      },
+    }));
     if (eventName === "input") {
       clearTimeout(recordingFilterTimer);
       recordingFilterTimer = setTimeout(refreshRecordingPage, 250);
@@ -1029,7 +1037,31 @@ document.querySelector("#clear-recording-filters").addEventListener("click", () 
   }
   recordingPageState.page = 1;
   heldPageState.page = 1;
+  window.dispatchEvent(new CustomEvent("lv:recording-filters", {
+    detail: {
+      source: "drive",
+      debounce: false,
+      values: Object.fromEntries(recordingFilters.filter((item) => item.name !== "drive_account")
+        .map((item) => [item.name, item.value])),
+    },
+  }));
   refreshRecordingPage();
+});
+
+let sharedFilterTimer = null;
+window.addEventListener("lv:recording-filters", (event) => {
+  if (event.detail.source === "drive") return;
+  for (const filter of recordingFilters) {
+    if (filter.name !== "drive_account" && Object.hasOwn(event.detail.values, filter.name)) {
+      filter.value = event.detail.values[filter.name];
+    }
+  }
+  recordingPageState.page = 1;
+  heldPageState.page = 1;
+  if (event.detail.debounce) {
+    clearTimeout(sharedFilterTimer);
+    sharedFilterTimer = setTimeout(refreshRecordingPage, 250);
+  } else refreshRecordingPage();
 });
 
 recordingsPagination.addEventListener("click", (event) => {

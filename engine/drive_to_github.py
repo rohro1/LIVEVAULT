@@ -104,6 +104,16 @@ class Reporter:
             "run_url": f"{server}/{repo}/actions/runs/{run_id}" if run_id else "",
         })
 
+    def register_existing(self, assets):
+        assets = list(assets)
+        for offset in range(0, len(assets), 50):
+            result = self.post("/api/gh/internal/transfer/event", {
+                "job_id": self.job_id,
+                "assets": assets[offset:offset + 50],
+            })
+            if result.get("ok") is not True:
+                raise RuntimeError("Could not register existing GitHub videos with the dashboard")
+
     def event(self, message=None, level="info", check_cancel=True, **fields):
         payload = {"job_id": self.job_id, "level": level, **self.counters, **fields}
         if message:
@@ -235,8 +245,16 @@ def list_existing(repo, token):
             if len(assets) >= 30:
                 assets = list_assets(repo, token, release["id"])
             for asset in assets:
-                if asset.get("state") == "uploaded":
-                    existing[asset["name"]] = asset["size"]
+                if asset.get("state") == "uploaded" and NAME_PATTERN.match(asset.get("name", "")):
+                    existing[asset["name"]] = {
+                        "asset_id": asset["id"],
+                        "release_tag": release["tag_name"],
+                        "release_url": release["html_url"],
+                        "filename": asset["name"],
+                        "download_url": asset.get("browser_download_url", ""),
+                        "file_size": asset["size"],
+                        "created_at": asset.get("created_at", ""),
+                    }
         if len(batch) < 100:
             return existing, releases
         page += 1
@@ -325,6 +343,7 @@ def transfer_one(rep, accounts, item, releases, repo, token, directory):
 def collect(rep, selected, existing):
     todo, after = [], None
     per_user = {}
+    existing_for_dashboard = {}
     while True:
         query = "?" + urllib.parse.urlencode({"after": after}) if after else ""
         _, raw = http(rep.base + "/api/gh/internal/recordings" + query, headers={"Authorization": f"Bearer {rep.token}"}, timeout=30)
@@ -336,11 +355,13 @@ def collect(rep, selected, existing):
             stats = per_user.setdefault(username, {"todo": 0, "have": 0})
             if row["filename"] in existing:
                 stats["have"] += 1
+                asset = existing[row["filename"]]
+                existing_for_dashboard[asset["asset_id"]] = asset
             else:
                 stats["todo"] += 1
                 todo.append(row)
         if len(rows) < 200:
-            return todo, per_user
+            return todo, per_user, list(existing_for_dashboard.values())
         after = rows[-1]["drive_id"]
 
 
@@ -354,15 +375,16 @@ def run(rep, selected, accounts_arg):
     rep.event(f"Connected: {len(accounts)} Drive account(s), library repo {repo}", status="scanning")
     existing, releases = list_existing(repo, token)
     rep.event(f"GitHub already holds {len(existing)} video(s) in {len(releases)} release folder(s)")
-    todo, per_user = collect(rep, selected, existing)
+    todo, per_user, existing_for_dashboard = collect(rep, selected, existing)
+    rep.register_existing(existing_for_dashboard)
     for username in sorted(per_user):
         stats = per_user[username]
-        rep.event(f"{username}: {stats['todo']} to move, {stats['have']} already in GitHub")
+        rep.event(f"{username}: {stats['todo']} to copy, {stats['have']} already in GitHub")
     todo.sort(key=lambda r: (r["username"], r["started_at"], r["filename"]))
     total_files = len(todo)
     total_bytes = sum(int(r.get("file_size") or 0) for r in todo)
     if not todo:
-        rep.final("completed", "Nothing to move: every selected recording is already in GitHub", "ok",
+        rep.final("completed", "Nothing to copy: every selected recording is already in GitHub", "ok",
                   total_files=0, total_bytes=0)
         return 0
     eta = total_bytes / DEFAULT_RATE + 4 * total_files
@@ -374,7 +396,7 @@ def run(rep, selected, accounts_arg):
         for index, item in enumerate(todo, 1):
             if time.monotonic() - started > TIME_BUDGET_SECONDS:
                 remaining = total_files - index + 1
-                rep.event(f"Time limit reached with {remaining} file(s) left. Press Move from Drive again to continue.", "warn")
+                rep.event(f"Time limit reached with {remaining} file(s) left. Start the copy again to continue.", "warn")
                 break
             name, size = item["filename"], int(item.get("file_size") or 0)
             if size > MAX_ASSET_BYTES:
@@ -406,7 +428,7 @@ def run(rep, selected, accounts_arg):
                 rep.counters["done_files"] += 1
                 rep.counters["done_bytes"] += size
                 speed = size / max(time.monotonic() - began, 0.1)
-                label = "Already in GitHub" if result == "exists" else f"Uploaded and verified at {fmt_bytes(speed)}/s"
+                label = "Already in GitHub" if result == "exists" else f"Copied and verified at {fmt_bytes(speed)}/s"
                 extra = {"asset": asset} if asset else {}
                 rep.event(f"{label}: {name}", "ok", current_file="", current_pct=0, **extra)
                 continue
@@ -419,7 +441,7 @@ def run(rep, selected, accounts_arg):
     elapsed = max(time.monotonic() - started, 1)
     done, failed = rep.counters["done_files"], rep.counters["failed_files"]
     rate = rep.counters["done_bytes"] / elapsed
-    summary = (f"Finished in {fmt_duration(elapsed)}: {done} moved ({fmt_bytes(rep.counters['done_bytes'])}), "
+    summary = (f"Finished in {fmt_duration(elapsed)}: {done} copied ({fmt_bytes(rep.counters['done_bytes'])}), "
                f"{failed} failed, {rep.counters['skipped_files']} skipped")
     if done == 0 and failed > 0:
         rep.final("failed", summary, "error", bytes_per_second=0)

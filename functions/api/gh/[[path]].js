@@ -11,6 +11,7 @@ class HttpError extends Error {
 const TERMINAL = new Set(["completed", "failed", "cancelled"]);
 const OPEN = ["queued", "scanning", "running"];
 const STALE_MS = 10 * 60_000;
+const LIBRARY_STALE_MS = 10 * 60_000;
 const NAME_PATTERN = /^(.+)_(\d+)_(\d{8}_\d{6})_part(\d{3,})\.mp4$/;
 const SYNC_KEY = "github_library_sync";
 
@@ -343,7 +344,7 @@ async function listLibrary(request, env) {
   return json({
     recordings: rows.results || [], total, page, page_size: pageSize, pages,
     usernames: (usernamesResult.results || []).map((row) => row.username),
-    synced_at: syncedAt, stale: !syncedAt || Date.now() - Date.parse(syncedAt) > 10 * 60_000,
+    synced_at: syncedAt, stale: !syncedAt || Date.now() - Date.parse(syncedAt) > LIBRARY_STALE_MS,
     truncated: Boolean(state?.truncated),
   });
 }
@@ -380,7 +381,17 @@ async function buildPlan(env) {
     },
     rate_bps: Number(rate?.bytes_per_second || 0),
     synced_at: state?.at || null,
+    library_truncated: Boolean(state?.truncated),
   };
+}
+
+async function loadTransferPlan(env) {
+  const state = await readSyncState(env);
+  const syncedAt = Date.parse(state?.at || "");
+  if (!Number.isFinite(syncedAt) || Date.now() - syncedAt > LIBRARY_STALE_MS) {
+    await syncLibrary(env);
+  }
+  return buildPlan(env);
 }
 
 async function startTransfer(request, env) {
@@ -393,7 +404,7 @@ async function startTransfer(request, env) {
     `SELECT job_id FROM transfer_jobs WHERE status IN ('queued','scanning','running') AND updated_at > ? LIMIT 1`,
   ).bind(new Date(Date.now() - STALE_MS).toISOString()).first();
   if (active) throw new HttpError(409, "A transfer is already running. Wait for it to finish or stop it first.");
-  const plan = await buildPlan(env);
+  const plan = await loadTransferPlan(env);
   const chosen = plan.users.filter((user) => requested.includes(user.username));
   if (!chosen.length) throw new HttpError(404, "No Drive recordings were found for those accounts");
   const jobId = crypto.randomUUID();
@@ -525,20 +536,26 @@ async function internal(request, env, path, url) {
       if (match) statements.push(env.DB.prepare("INSERT OR REPLACE INTO transfer_missing (filename, username, noted_at) VALUES (?, ?, ?)")
         .bind(match[0], match[1].toLowerCase(), now));
     }
-    const asset = body.asset;
-    if (asset && typeof asset === "object") {
+    if (Array.isArray(body.assets) && body.assets.length > 50) {
+      throw new HttpError(400, "Too many GitHub assets in one update");
+    }
+    const assets = Array.isArray(body.assets) ? body.assets : body.asset ? [body.asset] : [];
+    for (const asset of assets) {
+      if (!asset || typeof asset !== "object") throw new HttpError(400, "GitHub asset is invalid");
       const match = NAME_PATTERN.exec(String(asset.filename || ""));
-      if (match && Number.isSafeInteger(Number(asset.asset_id))) {
-        statements.push(env.DB.prepare(
-          `INSERT INTO github_recordings (asset_id, release_tag, release_url, username, room_id, started_at, part_number,
-             filename, download_url, file_size, duration_seconds, created_at, synced_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT duration_seconds FROM recordings WHERE filename = ? LIMIT 1), 0), ?, ?)
-           ON CONFLICT(asset_id) DO NOTHING`,
-        ).bind(Number(asset.asset_id), String(asset.release_tag || "").slice(0, 200), String(asset.release_url || "").slice(0, 400),
-          match[1].toLowerCase(), match[2], match[3], Number(match[4]), match[0],
-          String(asset.download_url || "").slice(0, 600), Number(asset.file_size) || 0, match[0],
-          String(asset.created_at || now), now));
+      if (!match || !Number.isSafeInteger(Number(asset.asset_id)) ||
+          !Number.isSafeInteger(Number(asset.file_size)) || Number(asset.file_size) < 0) {
+        throw new HttpError(400, "GitHub asset is invalid");
       }
+      statements.push(env.DB.prepare(
+        `INSERT INTO github_recordings (asset_id, release_tag, release_url, username, room_id, started_at, part_number,
+           filename, download_url, file_size, duration_seconds, created_at, synced_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT duration_seconds FROM recordings WHERE filename = ? LIMIT 1), 0), ?, ?)
+         ON CONFLICT(asset_id) DO NOTHING`,
+      ).bind(Number(asset.asset_id), String(asset.release_tag || "").slice(0, 200), String(asset.release_url || "").slice(0, 400),
+        match[1].toLowerCase(), match[2], match[3], Number(match[4]), match[0],
+        String(asset.download_url || "").slice(0, 600), Number(asset.file_size), match[0],
+        String(asset.created_at || now), now));
     }
     statements.push(env.DB.prepare("DELETE FROM transfer_events WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM transfer_events) - 1500"));
     await env.DB.batch(statements);
@@ -563,7 +580,7 @@ async function handle(request, env) {
     requireSameOrigin(request);
     return json(await syncLibrary(env));
   }
-  if (path === "/api/gh/plan" && request.method === "GET") return json(await buildPlan(env));
+  if (path === "/api/gh/plan" && request.method === "GET") return json(await loadTransferPlan(env));
   if (path === "/api/gh/transfer" && request.method === "GET") return getTransfer(request, env);
   if (path === "/api/gh/transfer" && request.method === "POST") return startTransfer(request, env);
   if (path === "/api/gh/transfer/cancel" && request.method === "POST") return cancelTransfer(request, env);
