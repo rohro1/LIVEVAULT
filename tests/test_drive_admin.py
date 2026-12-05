@@ -24,6 +24,7 @@ from drive_admin import (
     transfer_drive_recordings_batch,
 )
 from github_storage import GitHubStorageError
+from record import APIError
 
 
 class DriveAdminTests(unittest.TestCase):
@@ -123,11 +124,12 @@ class DriveAdminTests(unittest.TestCase):
             "drive_admin.refresh_token", return_value="access-token"
         ), patch("drive_admin.dashboard_request", side_effect=dashboard), patch(
             "drive_admin.transfer_drive_recording_to_github",
-            side_effect=[None, RuntimeError("temporary network issue")],
+            side_effect=[None, APIError(403)],
         ), redirect_stdout(output), self.assertRaisesRegex(RuntimeError, "batch stopped"):
             transfer_drive_recordings_batch("drive1", "", 10, "copy")
 
         self.assertIn("failed Drive ID=drive_file_10002", output.getvalue())
+        self.assertIn("HTTP 403", output.getvalue())
         self.assertIn("NEXT_DRIVE_ID=drive_file_10001", output.getvalue())
 
     def test_move_deletes_drive_only_after_github_copy_is_registered(self):

@@ -881,9 +881,14 @@ def transfer_drive_recordings_batch(drive_account, after, max_recordings, mode):
                 )
                 continue
             failed = True
+            error_detail = (
+                f"HTTP {error.status_code}"
+                if isinstance(error, APIError)
+                else type(error).__name__
+            )
             print(
                 f"WARNING: batch stopped at {recording.get('filename', 'unidentified recording')} "
-                f"({type(error).__name__}); failed Drive ID={file_id or 'unknown'}; "
+                f"({error_detail}); failed Drive ID={file_id or 'unknown'}; "
                 "source remains in Drive"
             )
             break
