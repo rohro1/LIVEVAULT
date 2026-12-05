@@ -16,19 +16,6 @@ const refreshStorageButton = document.querySelector("#refresh-storage");
 const driveCopyAllToGitHubButton = document.querySelector("#drive-copy-all-to-github");
 const driveMoveAllToGitHubButton = document.querySelector("#drive-move-all-to-github");
 const recordingsRefreshButton = document.querySelector("#refresh");
-const heldBody = document.querySelector("#held-body");
-const heldSummary = document.querySelector("#held-summary");
-const heldCount = document.querySelector("#held-count");
-const heldPagination = document.querySelector("#held-pagination");
-const heldMoveAll = document.querySelector("#held-move-all");
-const heldCopyAll = document.querySelector("#held-copy-all");
-const heldRefresh = document.querySelector("#held-refresh");
-const githubStorageCard = document.querySelector("#github-storage-card");
-const githubStorageStatus = document.querySelector("#github-storage-status");
-const githubStorageFill = document.querySelector("#github-storage-fill");
-const githubStorageUsed = document.querySelector("#github-storage-used");
-const githubStorageLargest = document.querySelector("#github-storage-largest");
-const githubStorageDetail = document.querySelector("#github-storage-detail");
 const recordingFilters = [...document.querySelectorAll("[data-recording-filter]")];
 const recordingCount = document.querySelector("#recording-count");
 const recordingsPageLabel = document.querySelector("#recordings-page");
@@ -37,13 +24,9 @@ const recordingFilterAccount = document.querySelector("#recording-filter-account
 const recordingFilterDriveAccount = document.querySelector("#recording-filter-drive-account");
 let cachedDiagnostics = null;
 let diagnosticsFetchedAt = 0;
-let heldItems = [];
-let heldStoredCount = 0;
 let recordingsRequestId = 0;
-let heldRequestId = 0;
 let recordingFilterTimer = null;
 let recordingPageState = { page: 1, pages: 0, total: 0 };
-let heldPageState = { page: 1, pages: 0, total: 0 };
 const DIAGNOSTICS_REFRESH_MS = 120_000;
 const ACCOUNT_STATUS_STALE_MS = 7 * 60_000;
 
@@ -323,10 +306,6 @@ function recordingFilterParams(page) {
 
 function recordingUrl() {
   return `/api/recordings?${recordingFilterParams(recordingPageState.page)}`;
-}
-
-function heldUrl() {
-  return `/api/held?${recordingFilterParams(heldPageState.page)}`;
 }
 
 function renderRecordings(data) {
@@ -766,141 +745,15 @@ function renderStorage(response) {
   badge.textContent = STORAGE_TEXT[worst];
 }
 
-function formatHeldStamp(stamp) {
-  return typeof stamp === "string" && stamp.length === 15
-    ? `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)} ${stamp.slice(9, 11)}:${stamp.slice(11, 13)}:${stamp.slice(13, 15)}`
-    : String(stamp || "");
-}
-
-function renderHeld(data) {
-  const held = Array.isArray(data.held) ? data.held : [];
-  heldItems = held;
-  heldPageState = {
-    page: data.page,
-    pages: data.pages,
-    total: data.total,
-  };
-  const storage = data.storage || {};
-  heldStoredCount = Number(storage.item_count) || 0;
-  const totalBytes = Number(storage.used_bytes) || 0;
-  const largestBytes = Number(storage.largest_file_bytes) || 0;
-  const perFileLimit = Number(storage.max_asset_bytes) || 0;
-  const percent = perFileLimit > 0
-    ? Math.min(100, (largestBytes / perFileLimit) * 100)
-    : 0;
-
-  heldBody.replaceChildren();
-  heldSummary.textContent = data.total
-    ? `${data.total} GitHub-only video(s) match the current filters. Drive-matched videos are counted in the transfer plan; storage totals and bulk copy/move actions cover the entire GitHub library.`
-    : Number(storage.item_count)
-      ? `No GitHub-only videos match these filters; ${storage.item_count} GitHub video(s) are stored. Drive-matched videos count in the transfer plan; bulk copy/move actions cover the entire library.`
-      : "No videos are currently stored in GitHub.";
-  heldCopyAll.disabled = heldStoredCount === 0;
-  heldMoveAll.disabled = heldStoredCount === 0;
-
-  githubStorageCard.dataset.status = storage.status || "unknown";
-  githubStorageStatus.textContent = {
-    connected: "Connected",
-    error: "Unavailable",
-    not_configured: "Not configured",
-  }[storage.status] || "Unknown";
-  githubStorageUsed.textContent =
-    `Library total (tracked use, not a quota): ${formatBytes(totalBytes)} across ${Number(storage.item_count) || 0} file(s)`;
-  const perFileLimitLabel = `${(perFileLimit / (1024 ** 3)).toFixed(1)} GiB`;
-  githubStorageLargest.textContent = largestBytes
-    ? `Largest file: ${formatBytes(largestBytes)} · max upload: ${perFileLimitLabel} per file`
-    : `Maximum upload size: ${perFileLimitLabel} per file`;
-  githubStorageFill.style.width = `${percent.toFixed(1)}%`;
-  const track = githubStorageFill.parentElement;
-  track.setAttribute("aria-valuenow", String(Math.round(percent)));
-  githubStorageDetail.textContent = [
-    storage.message,
-    "The 2 GiB limit is per individual file, not a 2 GiB cap on all recordings. GitHub's API does not provide a total release-storage quota or remaining-space figure.",
-  ].filter(Boolean).join(" ");
-
-  if (!held.length) {
-    const row = document.createElement("tr");
-    const cell = document.createElement("td");
-    cell.colSpan = 9;
-    cell.className = "empty-state";
-    cell.textContent = data.total
-      ? "No GitHub videos match these filters on this page."
-      : "No GitHub-stored videos.";
-    row.append(cell);
-    heldBody.append(row);
-  }
-
-  for (const item of held) {
-    const row = document.createElement("tr");
-    row.title = item.reason || "";
-    const part = `part${String(item.part_number).padStart(3, "0")}`;
-    for (const value of [
-      item.username,
-      formatHeldStamp(item.started_at),
-      formatUploadedTime(item.created_at),
-      part,
-      formatBytes(Number(item.file_size)),
-      item.filename,
-      formatDuration(Number(item.duration_seconds)),
-      item.reason || "GitHub",
-    ]) {
-      const cell = document.createElement("td");
-      cell.textContent = value;
-      row.append(cell);
-    }
-
-    const actionsCell = document.createElement("td");
-    const actions = document.createElement("div");
-    actions.className = "row-actions";
-    for (const [action, label, style] of [
-      ["play-held", "Play", "secondary"],
-      ["copy-held-to-drive", "Copy to Drive", "secondary"],
-      ["move-held-to-drive", "Move to Drive", "secondary"],
-      ["delete-held", "Delete", "danger"],
-    ]) {
-      const button = document.createElement("button");
-      button.className = style;
-      button.type = "button";
-      button.textContent = label;
-      button.dataset.action = action;
-      button.dataset.id = item.id;
-      actions.append(button);
-    }
-    actionsCell.append(actions);
-    row.append(actionsCell);
-    heldBody.append(row);
-  }
-
-  const firstItem = data.total ? (data.page - 1) * data.page_size + 1 : 0;
-  const lastItem = Math.min(data.page * data.page_size, data.total);
-  heldCount.textContent = data.total
-    ? `Showing ${firstItem}–${lastItem} of ${data.total}`
-    : "0 GitHub recordings";
-  heldPagination.querySelector("#held-page").textContent =
-    `Page ${data.page} of ${Math.max(1, data.pages)}`;
-  for (const button of heldPagination.querySelectorAll("button[data-page-action]")) {
-    button.disabled = button.dataset.pageAction === "first" ||
-      button.dataset.pageAction === "previous"
-      ? data.page <= 1
-      : data.page >= data.pages;
-  }
-}
-
 async function fetchRecordingPage() {
   const requestId = ++recordingsRequestId;
   const data = await api(recordingUrl());
   if (requestId === recordingsRequestId) renderRecordings(data);
 }
 
-async function fetchHeldPage() {
-  const requestId = ++heldRequestId;
-  const data = await api(heldUrl());
-  if (requestId === heldRequestId) renderHeld(data);
-}
-
 async function refreshRecordingPage() {
   try {
-    await Promise.all([fetchRecordingPage(), fetchHeldPage()]);
+    await fetchRecordingPage();
     if (notice.classList.contains("error")) showNotice("");
   } catch (error) {
     showNotice(error.message, true);
@@ -989,10 +842,9 @@ function renderStorageLegacy(storageResponse) {
 async function loadDashboard(quiet = false) {
   const shouldRefreshDiagnostics = !cachedDiagnostics ||
     Date.now() - diagnosticsFetchedAt >= DIAGNOSTICS_REFRESH_MS;
-  const [accounts, , , activity, diagnostics, storage] = await Promise.all([
+  const [accounts, , activity, diagnostics, storage] = await Promise.all([
     api("/api/accounts"),
     fetchRecordingPage(),
-    fetchHeldPage(),
     api("/api/activity"),
     shouldRefreshDiagnostics
       ? api("/api/diagnostics")
@@ -1013,7 +865,6 @@ for (const filter of recordingFilters) {
   const eventName = filter.type === "search" || filter.type === "number" ? "input" : "change";
   filter.addEventListener(eventName, () => {
     recordingPageState.page = 1;
-    heldPageState.page = 1;
     window.dispatchEvent(new CustomEvent("lv:recording-filters", {
       detail: {
         source: "drive",
@@ -1036,7 +887,6 @@ document.querySelector("#clear-recording-filters").addEventListener("click", () 
     filter.value = filter.name === "sort" ? "uploaded_desc" : "";
   }
   recordingPageState.page = 1;
-  heldPageState.page = 1;
   window.dispatchEvent(new CustomEvent("lv:recording-filters", {
     detail: {
       source: "drive",
@@ -1057,7 +907,6 @@ window.addEventListener("lv:recording-filters", (event) => {
     }
   }
   recordingPageState.page = 1;
-  heldPageState.page = 1;
   if (event.detail.debounce) {
     clearTimeout(sharedFilterTimer);
     sharedFilterTimer = setTimeout(refreshRecordingPage, 250);
@@ -1075,20 +924,6 @@ recordingsPagination.addEventListener("click", (event) => {
     last: lastPage,
   };
   recordingPageState.page = pageByAction[button.dataset.pageAction];
-  refreshRecordingPage();
-});
-
-heldPagination.addEventListener("click", (event) => {
-  const button = event.target.closest("button[data-page-action]");
-  if (!button || button.disabled) return;
-  const lastPage = Math.max(1, heldPageState.pages);
-  const pageByAction = {
-    first: 1,
-    previous: heldPageState.page - 1,
-    next: heldPageState.page + 1,
-    last: lastPage,
-  };
-  heldPageState.page = pageByAction[button.dataset.pageAction];
   refreshRecordingPage();
 });
 
@@ -1309,76 +1144,21 @@ async function transferHeldToDrive(id, mode) {
   );
 }
 
-heldBody.addEventListener("click", async (event) => {
+document.addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-action]");
-  if (!button) return;
+  if (!button || !["copy-held-to-drive", "move-held-to-drive"].includes(button.dataset.action)) return;
   button.disabled = true;
   try {
-    if (button.dataset.action === "play-held") {
-      const item = heldItems.find((held) => held.id === button.dataset.id);
-      if (!item) throw new Error("Held video no longer exists");
-      openPlayer({
-        src: `/api/held/${encodeURIComponent(item.id)}/stream`,
-        filename: item.filename,
-        meta: `@${item.username} · started ${formatHeldStamp(item.started_at)} ET · ${formatDuration(Number(item.duration_seconds))} · GitHub storage`,
-      });
-    } else if (button.dataset.action === "copy-held-to-drive" ||
-               button.dataset.action === "move-held-to-drive") {
-      const mode = button.dataset.action === "copy-held-to-drive" ? "copy" : "move";
-      if (!window.confirm(
-        `${mode === "copy" ? "Copy" : "Move"} this video to Google Drive?` +
-        (mode === "copy" ? " The GitHub copy will remain." : " The GitHub copy is removed only after Drive confirms."),
-      )) return;
-      await transferHeldToDrive(button.dataset.id, mode);
-    } else if (button.dataset.action === "delete-held") {
-      if (!window.confirm("Permanently delete this video from GitHub storage? This cannot be undone.")) {
-        return;
-      }
-      await api(`/api/held/${encodeURIComponent(button.dataset.id)}`, { method: "DELETE" });
-      showNotice("GitHub deletion queued. The row disappears after the asset is removed.");
-    }
+    const mode = button.dataset.action === "copy-held-to-drive" ? "copy" : "move";
+    if (!window.confirm(
+      `${mode === "copy" ? "Copy" : "Move"} this video to Google Drive?` +
+      (mode === "copy" ? " The GitHub copy will remain." : " The GitHub copy is removed only after Drive confirms."),
+    )) return;
+    await transferHeldToDrive(button.dataset.id, mode);
   } catch (error) {
     showNotice(error.message, true);
   } finally {
     button.disabled = false;
-  }
-});
-
-heldCopyAll.addEventListener("click", async () => {
-  if (!window.confirm("Copy all GitHub-stored videos to Drive and keep the GitHub copies?")) return;
-  heldCopyAll.disabled = true;
-  try {
-    await api("/api/held/copy-all", { method: "POST", body: "{}" });
-    showNotice("Copy to Drive queued for all GitHub-stored videos; the GitHub copies will remain.");
-  } catch (error) {
-    showNotice(error.message, true);
-  } finally {
-    heldCopyAll.disabled = heldStoredCount === 0;
-  }
-});
-
-heldMoveAll.addEventListener("click", async () => {
-  if (!window.confirm("Move all GitHub-stored videos to Drive? The GitHub copies are removed only after Drive confirms each upload.")) return;
-  heldMoveAll.disabled = true;
-  try {
-    await api("/api/held/move-all", { method: "POST", body: "{}" });
-    showNotice("Move to Drive queued for all GitHub-stored videos.");
-  } catch (error) {
-    showNotice(error.message, true);
-  } finally {
-    heldMoveAll.disabled = heldStoredCount === 0;
-  }
-});
-
-heldRefresh.addEventListener("click", async () => {
-  heldRefresh.disabled = true;
-  try {
-    await fetchHeldPage();
-  } catch (error) {
-    heldSummary.textContent = `Could not refresh GitHub videos: ${error.message}`;
-    showNotice(error.message, true);
-  } finally {
-    heldRefresh.disabled = false;
   }
 });
 

@@ -8,7 +8,7 @@
       icon: icon('<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-8 8-8s8 3.6 8 8"/>') },
     { id: "drive", label: "Drive", sections: ["#storage-bar-wrap", "#player-panel", "#recordings"],
       icon: icon('<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 14h18"/><path d="M7 17h.01"/>') },
-    { id: "github", label: "GitHub", sections: ["#gh-transfer-panel", "#gh-library", "#held-panel"],
+    { id: "github", label: "GitHub", sections: ["#gh-transfer-panel", "#gh-library"],
       icon: icon('<path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 20h16"/>') },
     { id: "system", label: "System", sections: ["#diagnostic-log"],
       icon: icon('<path d="M3 12h4l3-8 4 16 3-8h4"/>') },
@@ -57,7 +57,7 @@
   show(location.hash.slice(1) || "accounts", false);
 
   // Table helpers: mobile card labels + filter toggle
-  for (const id of ["recordings", "gh-recordings", "held-body"]) {
+  for (const id of ["recordings", "gh-recordings"]) {
     const body = document.getElementById(id);
     const table = body ? body.closest("table") : null;
     if (!table) continue;

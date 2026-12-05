@@ -75,11 +75,23 @@
       <div class="section-title">
         <div>
           <h2>GitHub video library</h2>
-          <p>Browse all GitHub recordings, including the held-video archive. Search, sorting, and recording filters stay in sync with the Drive Recordings section.</p>
+          <p>Browse recordings saved from Drive or recorded directly into GitHub. Filters stay in sync with the Drive Recordings section.</p>
         </div>
         <div class="row-actions">
           <button id="gh-refresh" class="secondary" type="button">Refresh library</button>
         </div>
+      </div>
+      <div class="gh-origin-tabs" role="tablist" aria-label="GitHub recording source">
+        <button id="gh-origin-drive" class="gh-origin-tab" type="button" role="tab"
+                aria-selected="true" data-origin="drive">
+          <span>Saved from Drive</span>
+          <small><b id="gh-origin-drive-count">-</b> videos · <b id="gh-origin-drive-size">-</b></small>
+        </button>
+        <button id="gh-origin-github" class="gh-origin-tab" type="button" role="tab"
+                aria-selected="false" data-origin="github">
+          <span>Recorded into GitHub</span>
+          <small><b id="gh-origin-github-count">-</b> videos · <b id="gh-origin-github-size">-</b></small>
+        </button>
       </div>
       <form id="gh-filter-form" class="recording-toolbar">
         <label>Search all columns
@@ -98,7 +110,7 @@
       </form>
       <div class="table-wrap">
         <div class="recordings-table-content">
-          <table>
+          <table class="gh-library-table">
             <thead>
               <tr>
                 <th>Account</th><th>Started (New York)</th><th>Uploaded (New York)</th><th>Part</th>
@@ -173,11 +185,13 @@
   const notice = $("#gh-notice"), body = $("#gh-recordings"), countOutput = $("#gh-count");
   const pageLabel = $("#gh-page"), pagination = $("#gh-pagination"), accountFilter = $("#gh-filter-account");
   const refreshButton = $("#gh-refresh"), filters = [...document.querySelectorAll("[data-library-filter]")];
+  const originTabs = [...document.querySelectorAll(".gh-origin-tab")];
   const picker = $("#gh-picker"), userList = $("#gh-user-list"), estimate = $("#gh-estimate");
   const startButton = $("#gh-start"), openPicker = $("#gh-open-picker");
   const jobBox = $("#gh-job"), logBox = $("#gh-log");
 
   let plan = null, selected = new Set(), pageState = { page: 1, pages: 0, total: 0 };
+  let libraryOrigin = "drive";
   let jobId = null, lastEventId = 0, logLines = [], jobActive = false, jobStatusSeen = null;
   let ghVisible = false, logOpen = false, problemsOnly = false, syncing = false, busy = false;
   let requestId = 0, filterTimer = null, lastLibraryLoad = 0, lastJobLoad = 0, lastPlanLoad = 0, lastAutoSync = 0;
@@ -236,7 +250,11 @@
 
   // ---------------------------------------------------------------- library table
   function libraryUrl() {
-    const params = new URLSearchParams({ page: String(pageState.page), sort: filters.find((f) => f.name === "sort").value });
+    const params = new URLSearchParams({
+      page: String(pageState.page),
+      sort: filters.find((f) => f.name === "sort").value,
+      origin: libraryOrigin,
+    });
     for (const filter of filters) {
       if (filter.name === "sort") continue;
       const value = filter.value.trim();
@@ -247,6 +265,11 @@
   function renderLibrary(data) {
     body.replaceChildren();
     pageState = { page: data.page, pages: data.pages, total: data.total };
+    for (const origin of ["drive", "github"]) {
+      const summary = data.origins?.[origin] || { count: 0, bytes: 0 };
+      $(`#gh-origin-${origin}-count`).textContent = String(summary.count);
+      $(`#gh-origin-${origin}-size`).textContent = formatBytes(summary.bytes);
+    }
     const chosen = accountFilter.value;
     accountFilter.replaceChildren(new Option("All accounts", ""));
     const usernames = [...new Set([...data.usernames, chosen].filter(Boolean))].sort((a, b) => a.localeCompare(b));
@@ -282,8 +305,22 @@
       const duration = document.createElement("td"); duration.textContent = formatDuration(rec.duration_seconds);
       if (duration.textContent === "Unavailable") duration.title = "No matching Drive entry with a known duration.";
       const actions = document.createElement("td");
-      if (rec.source === "held") actions.textContent = "GitHub-only";
-      else actions.append(link("View release", rec.release_url));
+      if (rec.source === "held" && /^held_[0-9a-f]{24}$/.test(rec.held_id || "")) {
+        const controls = document.createElement("div");
+        controls.className = "row-actions";
+        for (const [action, label] of [["copy-held-to-drive", "Copy to Drive"], ["move-held-to-drive", "Move to Drive"]]) {
+          const button = document.createElement("button");
+          button.className = "secondary";
+          button.type = "button";
+          button.dataset.action = action;
+          button.dataset.id = rec.held_id;
+          button.textContent = label;
+          controls.append(button);
+        }
+        actions.append(controls);
+      } else {
+        actions.append(link("View release", rec.release_url));
+      }
       row.append(part, size, file, duration, actions);
       body.append(row);
     }
@@ -517,6 +554,18 @@
       }));
       if (eventName === "input") { clearTimeout(filterTimer); filterTimer = setTimeout(refreshLibrary, 250); }
       else refreshLibrary();
+    });
+  }
+  for (const tab of originTabs) {
+    tab.addEventListener("click", () => {
+      libraryOrigin = tab.dataset.origin;
+      pageState.page = 1;
+      for (const candidate of originTabs) {
+        const active = candidate === tab;
+        candidate.setAttribute("aria-selected", String(active));
+        candidate.tabIndex = active ? 0 : -1;
+      }
+      refreshLibrary();
     });
   }
   let sharedFilterTimer = null;

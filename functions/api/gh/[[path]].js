@@ -17,7 +17,7 @@ const SYNC_KEY = "github_library_sync";
 const LIBRARY_ROWS = `(
   SELECT asset_id, username, room_id, started_at, part_number, filename, download_url,
          release_url, release_tag, file_size, duration_seconds, created_at,
-         'release' AS source, NULL AS held_id
+         'release' AS source, 'drive' AS origin, NULL AS held_id
   FROM github_recordings g
   WHERE NOT EXISTS (
     SELECT 1 FROM github_recordings newer
@@ -29,7 +29,10 @@ const LIBRARY_ROWS = `(
   SELECT CAST(h.object_key AS INTEGER) AS asset_id, h.username, h.room_id, h.started_at,
          h.part_number, h.filename, '' AS download_url, '' AS release_url,
          '' AS release_tag, h.file_size, h.duration_seconds, h.created_at,
-         'held' AS source, h.id AS held_id
+         'held' AS source,
+         CASE WHEN lower(COALESCE(h.reason, '')) = 'copied from google drive'
+              THEN 'drive' ELSE 'github' END AS origin,
+         h.id AS held_id
   FROM held_recordings h
   WHERE NOT EXISTS (
     SELECT 1 FROM github_recordings g
@@ -120,6 +123,11 @@ function newYorkDateBoundary(value) {
 function libraryFilters(searchParams) {
   const clauses = [];
   const bindings = [];
+  const origin = searchParams.get("origin") || "";
+  if (origin && !["drive", "github"].includes(origin)) {
+    throw new HttpError(400, "GitHub library source is invalid");
+  }
+  if (origin) { clauses.push("origin = ?"); bindings.push(origin); }
   const account = searchParams.get("account") || "";
   if (account) { clauses.push("username = ?"); bindings.push(trackedUsername(account)); }
   const startedFrom = searchParams.get("started_from") || "";
@@ -351,7 +359,7 @@ async function syncLibrary(env, force = false) {
 
 async function listLibrary(request, env) {
   const filters = libraryFilters(new URL(request.url).searchParams);
-  const [totalRow, usernamesResult, state] = await Promise.all([
+  const [totalRow, usernamesResult, state, originsResult] = await Promise.all([
     env.DB.prepare(`SELECT COUNT(*) AS count FROM ${LIBRARY_ROWS} AS library ${filters.where}`).bind(...filters.bindings).first(),
     env.DB.prepare(
       `SELECT username FROM (
@@ -361,6 +369,10 @@ async function listLibrary(request, env) {
        ) ORDER BY username COLLATE NOCASE`,
     ).all(),
     readSyncState(env),
+    env.DB.prepare(
+      `SELECT origin, COUNT(*) AS count, COALESCE(SUM(file_size), 0) AS bytes
+       FROM ${LIBRARY_ROWS} AS library GROUP BY origin`,
+    ).all(),
   ]);
   const total = Number(totalRow?.count || 0);
   const pageSize = 15;
@@ -368,14 +380,21 @@ async function listLibrary(request, env) {
   const page = Math.min(filters.requestedPage, Math.max(1, pages));
   const rows = await env.DB.prepare(
     `SELECT asset_id, username, room_id, started_at, part_number, filename, download_url,
-            release_url, release_tag, file_size, duration_seconds, created_at, source, held_id
+            release_url, release_tag, file_size, duration_seconds, created_at, source, origin, held_id
      FROM ${LIBRARY_ROWS} AS library ${filters.where}
      ORDER BY ${filters.sortExpression} LIMIT ? OFFSET ?`,
   ).bind(...filters.bindings, pageSize, (page - 1) * pageSize).all();
   const syncedAt = state?.at || null;
+  const origins = { drive: { count: 0, bytes: 0 }, github: { count: 0, bytes: 0 } };
+  for (const row of originsResult.results || []) {
+    if (Object.hasOwn(origins, row.origin)) {
+      origins[row.origin] = { count: Number(row.count), bytes: Number(row.bytes) };
+    }
+  }
   return json({
     recordings: rows.results || [], total, page, page_size: pageSize, pages,
     usernames: (usernamesResult.results || []).map((row) => row.username),
+    origins,
     synced_at: syncedAt, stale: !syncedAt || Date.now() - Date.parse(syncedAt) > LIBRARY_STALE_MS,
     truncated: Boolean(state?.truncated),
   });

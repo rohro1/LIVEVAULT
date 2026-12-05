@@ -36,6 +36,12 @@ function createDatabase() {
           return { status: "scanning" };
         },
         async all() {
+          if (statement.sql.includes("GROUP BY origin")) {
+            return { results: [
+              { origin: "drive", count: 12, bytes: 1200 },
+              { origin: "github", count: 3, bytes: 300 },
+            ] };
+          }
           return { results: [] };
         },
       };
@@ -106,15 +112,44 @@ test("GitHub library query includes held recordings in its inventory", async () 
   });
 
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).total, 803);
+  const body = await response.json();
+  assert.equal(body.total, 803);
   const countQuery = DB.queries.find(({ sql }) => sql.includes("COUNT(*) AS count"));
   const rowsQuery = DB.queries.find(({ sql }) => sql.includes("LIMIT ? OFFSET ?"));
   assert.match(countQuery.sql, /FROM held_recordings h/);
   assert.match(countQuery.sql, /UNION ALL/);
   assert.match(countQuery.sql, /NOT EXISTS/);
-  assert.match(rowsQuery.sql, /'held' AS source, h\.id AS held_id/);
+  assert.match(rowsQuery.sql, /'held' AS source,[\s\S]*h\.id AS held_id/);
+  assert.match(rowsQuery.sql, /source, origin, held_id/);
   assert.match(rowsQuery.sql, /FROM held_recordings newer/);
   assert.match(rowsQuery.sql, /newer\.asset_id > g\.asset_id/);
+  assert.deepEqual(body.origins, {
+    drive: { count: 12, bytes: 1200 },
+    github: { count: 3, bytes: 300 },
+  });
+});
+
+test("filters the GitHub library by recording origin", async () => {
+  const DB = createDatabase();
+  const secret = "test-session-secret";
+  const response = await onRequest({
+    request: new Request("https://dashboard.example/api/gh/library?origin=github", {
+      headers: { Cookie: await sessionCookie(secret) },
+    }),
+    env: { DB, DASHBOARD_SESSION_SECRET: secret },
+  });
+
+  assert.equal(response.status, 200);
+  const countQuery = DB.queries.find(({ sql }) => sql.includes("COUNT(*) AS count"));
+  const rowsQuery = DB.queries.find(({ sql }) => sql.includes("LIMIT ? OFFSET ?"));
+  assert.match(countQuery.sql, /origin = \?/);
+  assert.match(rowsQuery.sql, /origin = \?/);
+  assert.equal(countQuery.bindings[0], "github");
+  assert.equal(rowsQuery.bindings[0], "github");
+  assert.deepEqual((await response.json()).origins, {
+    drive: { count: 12, bytes: 1200 },
+    github: { count: 3, bytes: 300 },
+  });
 });
 
 test("queues all-Drive transfer without using stale dashboard row counts", async () => {

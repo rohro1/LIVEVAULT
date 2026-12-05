@@ -72,66 +72,6 @@
           <ol id="activity" class="activity-list"></ol>
         </section>
 
-        <section class="panel" id="held-panel">
-          <div class="section-title">
-            <div>
-              <h2>GitHub-only recordings</h2>
-              <p>New recordings kept only in GitHub. Drive-matched videos are counted in Drive to GitHub transfer as already present.</p>
-            </div>
-            <div class="row-actions">
-              <button id="held-copy-all" class="secondary" type="button" disabled>Copy all to Drive</button>
-              <button id="held-move-all" class="secondary" type="button" disabled>Move all to Drive</button>
-              <button id="held-refresh" class="secondary" type="button">Refresh</button>
-            </div>
-          </div>
-          <div class="github-storage-card" id="github-storage-card" data-status="checking">
-            <div class="github-storage-heading">
-              <strong>GitHub storage</strong>
-              <span id="github-storage-status" class="status-pill">Checking</span>
-            </div>
-            <div class="github-storage-track" role="progressbar"
-                 aria-label="Largest GitHub video compared with the per-file limit"
-                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-              <div id="github-storage-fill"></div>
-            </div>
-            <div class="github-storage-stats">
-              <span id="github-storage-used">Checking tracked library usage…</span>
-              <span id="github-storage-largest"></span>
-            </div>
-            <p id="github-storage-detail" class="storage-updated">
-              The 2 GiB limit is per individual file, not a 2 GiB cap on all recordings. GitHub's
-              API does not provide a total release-storage quota or remaining-space figure.
-            </p>
-          </div>
-          <p id="held-summary" class="player-summary" role="status"></p>
-          <div class="table-wrap">
-            <table class="held-table">
-              <thead>
-                <tr>
-                  <th>Account</th>
-                  <th>Started (New York)</th>
-                  <th>Uploaded (New York)</th>
-                  <th>Part</th>
-                  <th>Size</th>
-                  <th>GitHub file</th>
-                  <th>Duration</th>
-                  <th>Details</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody id="held-body"></tbody>
-            </table>
-            <nav id="held-pagination" class="recordings-pagination" aria-label="GitHub recording pages">
-              <button class="secondary" data-page-action="first" type="button">First</button>
-              <button class="secondary" data-page-action="previous" type="button">Previous</button>
-              <span id="held-page" aria-live="polite"></span>
-              <button class="secondary" data-page-action="next" type="button">Next</button>
-              <button class="secondary" data-page-action="last" type="button">Last</button>
-              <output id="held-count" aria-live="polite"></output>
-            </nav>
-          </div>
-        </section>
-
         <section class="panel storage-panel" id="storage-panel" data-level="unknown">
           <div class="section-title">
             <div>
