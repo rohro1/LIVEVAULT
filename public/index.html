@@ -92,12 +92,12 @@
               <div id="github-storage-fill"></div>
             </div>
             <div class="github-storage-stats">
-              <span id="github-storage-used">Checking stored videos…</span>
+              <span id="github-storage-used">Checking tracked library usage…</span>
               <span id="github-storage-largest"></span>
             </div>
             <p id="github-storage-detail" class="storage-updated">
-              Used is the sum of listed videos. The 2 GiB limit applies to each file, not the
-              library total. GitHub does not report an overall release-storage quota or free space.
+              The 2 GiB limit is per individual file, not a 2 GiB cap on all recordings. GitHub's
+              API does not provide a total release-storage quota or remaining-space figure.
             </p>
           </div>
           <p id="held-summary" class="player-summary" role="status"></p>
@@ -154,6 +154,11 @@
           <div class="section-title">
             <div>
               <h2>Day player</h2>
+              <p>
+                Combines Drive and GitHub parts for each LIVE session and plays each part once in
+                order. GitHub is preferred when both copies exist; Drive is tried if GitHub playback
+                fails. Select a part below to jump to it.
+              </p>
               <p>Choose an account and a day. Every live from that day plays back-to-back, in order, as one continuous recording.</p>
             </div>
           </div>

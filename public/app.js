@@ -782,17 +782,17 @@ function renderHeld(data) {
     not_configured: "Not configured",
   }[storage.status] || "Unknown";
   githubStorageUsed.textContent =
-    `${formatBytes(totalBytes)} used across ${Number(storage.item_count) || 0} video(s)`;
-  const perFileLimitLabel = formatBytes(perFileLimit).replace(" GB", " GiB");
+    `Library total (tracked use, not a quota): ${formatBytes(totalBytes)} across ${Number(storage.item_count) || 0} file(s)`;
+  const perFileLimitLabel = `${(perFileLimit / (1024 ** 3)).toFixed(1)} GiB`;
   githubStorageLargest.textContent = largestBytes
-    ? `Largest file: ${formatBytes(largestBytes)} / ${perFileLimitLabel} per file`
-    : `Per-file limit: ${perFileLimitLabel}`;
+    ? `Largest file: ${formatBytes(largestBytes)} · max upload: ${perFileLimitLabel} per file`
+    : `Maximum upload size: ${perFileLimitLabel} per file`;
   githubStorageFill.style.width = `${percent.toFixed(1)}%`;
   const track = githubStorageFill.parentElement;
   track.setAttribute("aria-valuenow", String(Math.round(percent)));
   githubStorageDetail.textContent = [
     storage.message,
-    "Used is the sum of listed videos. The 2 GiB limit applies to each file, not the library total. GitHub does not report an overall release-storage quota or free space.",
+    "The 2 GiB limit is per individual file, not a 2 GiB cap on all recordings. GitHub's API does not provide a total release-storage quota or remaining-space figure.",
   ].filter(Boolean).join(" ");
 
   if (!held.length) {
