@@ -10,6 +10,7 @@
     <script src="/mpegts.js" defer></script>
     <script src="/live.js" defer></script>
     <script src="/bulk.js" defer></script>
+      <script src="/library.js" defer></script>
   </head>
   <body>
     <main>
@@ -160,18 +161,18 @@
           </div>
           <div class="row-actions">
             <button id="drive-copy-all-to-github" class="secondary" type="button">
-              Copy all tracked recordings to GitHub
+              Copy all LIVEVAULT recordings to GitHub
             </button>
             <button id="drive-move-all-to-github" class="secondary" type="button">
-              Move all tracked recordings to GitHub
+              Move all LIVEVAULT recordings to GitHub
             </button>
           </div>
           <p class="storage-updated">
-            Bulk transfer covers LIVEVAULT recordings listed in this dashboard across configured
-            Drive accounts, not unrelated files elsewhere in Drive. Copy keeps Drive originals.
-            Move deletes each Drive original only after the GitHub copy is uploaded and registered.
-            Oversized or failed files stay in Drive. The transfer runs in GitHub Actions; check its
-            workflow logs for per-file results.
+            Bulk transfer scans matching recordings inside the LIVEVAULT folders on configured
+            Drive accounts, whether or not a recording has a dashboard row. Files outside those
+            folders and files without a standard LIVEVAULT filename are not included. Copy keeps
+            Drive originals. Move deletes each original only after a verified GitHub copy is
+            registered. Oversized or failed files stay in Drive; check workflow logs for results.
           </p>
         </section>
 
