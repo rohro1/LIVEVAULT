@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import urllib.parse
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,15 +35,11 @@ class DriveToGitHubTests(unittest.TestCase):
             },
             {**drive_recording, "username": "bob"},
         ]
-        with patch(
-            "drive_to_github.http",
-            return_value=(200, json.dumps({"recordings": rows}).encode()),
-        ):
-            todo, stats, to_register = drive_to_github.collect(
-                SimpleNamespace(base="https://dashboard.example", token="token"),
-                {"alice"},
-                {existing_asset["filename"]: existing_asset},
-            )
+        todo, stats, to_register = drive_to_github.collect(
+            rows,
+            {"alice"},
+            {existing_asset["filename"]: existing_asset},
+        )
 
         self.assertEqual(todo, [rows[1]])
         self.assertEqual(stats, {"alice": {"todo": 1, "have": 1}})
@@ -57,16 +54,12 @@ class DriveToGitHubTests(unittest.TestCase):
             "filename": "alice_123_20261201_010203_part001.mp4",
             "file_size": 1024,
         }
-        with patch(
-            "drive_to_github.http",
-            return_value=(200, json.dumps({"recordings": [held]}).encode()),
-        ):
-            todo, stats, to_register = drive_to_github.collect(
-                SimpleNamespace(base="https://dashboard.example", token="token"),
-                {"alice"},
-                {},
-                [held],
-            )
+        todo, stats, to_register = drive_to_github.collect(
+            [held],
+            {"alice"},
+            {},
+            [held],
+        )
 
         self.assertEqual(todo, [])
         self.assertEqual(stats, {"alice": {"todo": 0, "have": 1}})
@@ -82,20 +75,53 @@ class DriveToGitHubTests(unittest.TestCase):
             "file_size": 1024,
         }
         drive_recording = {**held, "file_size": 2048}
-        with patch(
-            "drive_to_github.http",
-            return_value=(200, json.dumps({"recordings": [drive_recording]}).encode()),
-        ):
-            todo, stats, to_register = drive_to_github.collect(
-                SimpleNamespace(base="https://dashboard.example", token="token"),
-                {"alice"},
-                {},
-                [held],
-            )
+        todo, stats, to_register = drive_to_github.collect(
+            [drive_recording],
+            {"alice"},
+            {},
+            [held],
+        )
 
         self.assertEqual(todo, [drive_recording])
         self.assertEqual(stats, {"alice": {"todo": 1, "have": 0}})
         self.assertEqual(to_register, [])
+
+    def test_drive_inventory_reads_live_nested_folder_contents(self):
+        account = SimpleNamespace(name="drive1", token=lambda: "access-token")
+
+        def fake_http(url, headers=None, **_kwargs):
+            self.assertEqual(headers, {"Authorization": "Bearer access-token"})
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            parent = query["q"][0]
+            if "'root' in parents" in parent:
+                files = [{"id": "root-folder-123", "mimeType": drive_to_github.DRIVE_FOLDER_MIME}]
+            elif "'root-folder-123' in parents" in parent:
+                files = [
+                    {"id": "nested-folder-123", "mimeType": drive_to_github.DRIVE_FOLDER_MIME},
+                    {
+                        "id": "drive-video-123",
+                        "name": "alice_123_20261201_010203_part001.mp4",
+                        "size": "2048",
+                    },
+                    {"id": "deleted-video-123", "name": "not-a-recording.txt"},
+                ]
+            elif "'nested-folder-123' in parents" in parent:
+                files = [{
+                    "id": "drive-video-456",
+                    "name": "bob_456_20261202_010203_part002.mp4",
+                    "size": "4096",
+                }]
+            else:
+                self.fail(f"Unexpected Drive query: {parent}")
+            return 200, json.dumps({"files": files}).encode()
+
+        with patch("drive_to_github.http", side_effect=fake_http):
+            recordings = drive_to_github.list_live_drive_recordings([account])
+
+        self.assertEqual(
+            [(item["username"], item["drive_id"], item["file_size"]) for item in recordings],
+            [("alice", "drive-video-123", 2048), ("bob", "drive-video-456", 4096)],
+        )
 
     def test_existing_assets_include_dashboard_registration_metadata(self):
         release = {

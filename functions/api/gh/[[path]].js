@@ -14,6 +14,35 @@ const STALE_MS = 10 * 60_000;
 const LIBRARY_STALE_MS = 10 * 60_000;
 const NAME_PATTERN = /^(.+)_(\d+)_(\d{8}_\d{6})_part(\d{3,})\.mp4$/;
 const SYNC_KEY = "github_library_sync";
+const LIBRARY_ROWS = `(
+  SELECT asset_id, username, room_id, started_at, part_number, filename, download_url,
+         release_url, release_tag, file_size, duration_seconds, created_at,
+         'release' AS source, NULL AS held_id
+  FROM github_recordings g
+  WHERE NOT EXISTS (
+    SELECT 1 FROM github_recordings newer
+    WHERE newer.username = g.username AND newer.room_id = g.room_id
+      AND newer.started_at = g.started_at AND newer.part_number = g.part_number
+      AND newer.asset_id > g.asset_id
+  )
+  UNION ALL
+  SELECT CAST(h.object_key AS INTEGER) AS asset_id, h.username, h.room_id, h.started_at,
+         h.part_number, h.filename, '' AS download_url, '' AS release_url,
+         '' AS release_tag, h.file_size, h.duration_seconds, h.created_at,
+         'held' AS source, h.id AS held_id
+  FROM held_recordings h
+  WHERE NOT EXISTS (
+    SELECT 1 FROM github_recordings g
+    WHERE g.username = h.username AND g.room_id = h.room_id
+      AND g.started_at = h.started_at AND g.part_number = h.part_number
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM held_recordings newer
+    WHERE newer.username = h.username AND newer.room_id = h.room_id
+      AND newer.started_at = h.started_at AND newer.part_number = h.part_number
+      AND newer.id > h.id
+  )
+)`;
 
 function base64UrlToBytes(value) {
   const base64 = value.replaceAll("-", "+").replaceAll("_", "/");
@@ -323,8 +352,14 @@ async function syncLibrary(env, force = false) {
 async function listLibrary(request, env) {
   const filters = libraryFilters(new URL(request.url).searchParams);
   const [totalRow, usernamesResult, state] = await Promise.all([
-    env.DB.prepare(`SELECT COUNT(*) AS count FROM github_recordings ${filters.where}`).bind(...filters.bindings).first(),
-    env.DB.prepare("SELECT DISTINCT username FROM github_recordings ORDER BY username COLLATE NOCASE").all(),
+    env.DB.prepare(`SELECT COUNT(*) AS count FROM ${LIBRARY_ROWS} AS library ${filters.where}`).bind(...filters.bindings).first(),
+    env.DB.prepare(
+      `SELECT username FROM (
+         SELECT username FROM github_recordings
+         UNION
+         SELECT username FROM held_recordings
+       ) ORDER BY username COLLATE NOCASE`,
+    ).all(),
     readSyncState(env),
   ]);
   const total = Number(totalRow?.count || 0);
@@ -333,8 +368,9 @@ async function listLibrary(request, env) {
   const page = Math.min(filters.requestedPage, Math.max(1, pages));
   const rows = await env.DB.prepare(
     `SELECT asset_id, username, room_id, started_at, part_number, filename, download_url,
-            release_url, release_tag, file_size, duration_seconds, created_at
-     FROM github_recordings ${filters.where} ORDER BY ${filters.sortExpression} LIMIT ? OFFSET ?`,
+            release_url, release_tag, file_size, duration_seconds, created_at, source, held_id
+     FROM ${LIBRARY_ROWS} AS library ${filters.where}
+     ORDER BY ${filters.sortExpression} LIMIT ? OFFSET ?`,
   ).bind(...filters.bindings, pageSize, (page - 1) * pageSize).all();
   const syncedAt = state?.at || null;
   return json({
@@ -405,24 +441,24 @@ async function loadTransferPlan(env) {
 async function startTransfer(request, env) {
   requireSameOrigin(request);
   const body = await readJson(request);
-  const requested = Array.isArray(body.accounts) ? [...new Set(body.accounts.map(trackedUsername))] : [];
+  const requested = Array.isArray(body.accounts)
+    ? [...new Set(body.accounts.map((account) => account === "all" ? "all" : trackedUsername(account)))]
+    : [];
   if (!requested.length || requested.length > 300) throw new HttpError(400, "Choose at least one account");
+  if (requested.includes("all") && requested.length !== 1) {
+    throw new HttpError(400, "Choose all Drive folders or individual accounts, not both");
+  }
   if (!env.GITHUB_PAT || !env.GITHUB_REPOSITORY) throw new HttpError(503, "GitHub integration is not configured");
   const active = await env.DB.prepare(
     `SELECT job_id FROM transfer_jobs WHERE status IN ('queued','scanning','running') AND updated_at > ? LIMIT 1`,
   ).bind(new Date(Date.now() - STALE_MS).toISOString()).first();
   if (active) throw new HttpError(409, "A transfer is already running. Wait for it to finish or stop it first.");
-  const plan = await loadTransferPlan(env);
-  const chosen = plan.users.filter((user) => requested.includes(user.username));
-  if (!chosen.length) throw new HttpError(404, "No Drive recordings were found for those accounts");
   const jobId = crypto.randomUUID();
   const now = new Date().toISOString();
-  const files = chosen.reduce((total, user) => total + user.pending, 0);
-  const bytes = chosen.reduce((total, user) => total + user.pending_bytes, 0);
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO transfer_jobs (job_id, status, accounts, total_files, total_bytes, created_at, updated_at)
-       VALUES (?, 'queued', ?, ?, ?, ?, ?)`).bind(jobId, requested.join(","), files, bytes, now, now),
+       VALUES (?, 'queued', ?, 0, 0, ?, ?)`).bind(jobId, requested.join(","), now, now),
     env.DB.prepare("INSERT INTO transfer_events (job_id, level, message, created_at) VALUES (?, 'info', ?, ?)")
       .bind(jobId, `Transfer queued for ${requested.length} account(s): ${requested.join(", ").slice(0, 200)}`, now),
   ]);

@@ -22,6 +22,11 @@ TIME_BUDGET_SECONDS = 330 * 60
 CHUNK = 1024 * 1024
 DEFAULT_RATE = 6 * 1024 * 1024
 USER_AGENT = "LIVEVAULT/1.0"
+DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
+DRIVE_RECORDING_PATTERN = re.compile(
+    r"^(?P<username>[a-z0-9._]{1,24})_(?P<room_id>.+)_"
+    r"(?P<started_at>\d{8}_\d{6})_part(?P<part_number>\d{3,})\.mp4$"
+)
 
 
 class Cancelled(Exception):
@@ -177,6 +182,88 @@ def drive_meta(account, file_id):
         raise
     meta = json.loads(raw)
     return None if meta.get("trashed") else meta
+
+
+def drive_list_files(account, query):
+    files, page_token = [], None
+    while True:
+        params = {
+            "q": query,
+            "spaces": "drive",
+            "pageSize": "1000",
+            "fields": "nextPageToken,files(id,name,mimeType,size,createdTime)",
+            "supportsAllDrives": "true",
+            "includeItemsFromAllDrives": "true",
+        }
+        if page_token:
+            params["pageToken"] = page_token
+        url = f"{DRIVE_API}/files?{urllib.parse.urlencode(params)}"
+        _, raw = http(url, headers={"Authorization": f"Bearer {account.token()}"})
+        result = json.loads(raw)
+        files.extend(result.get("files", []))
+        page_token = result.get("nextPageToken")
+        if not page_token:
+            return files
+
+
+def list_live_drive_recordings(accounts, selected=None, reporter=None):
+    recordings = {}
+    for account in accounts:
+        roots = drive_list_files(
+            account,
+            f"name = 'LIVEVAULT' and mimeType = '{DRIVE_FOLDER_MIME}' "
+            "and trashed = false and 'root' in parents",
+        )
+        pending = [
+            item["id"] for item in roots
+            if item.get("mimeType") == DRIVE_FOLDER_MIME
+            and isinstance(item.get("id"), str)
+            and re.fullmatch(r"[A-Za-z0-9_-]{10,200}", item["id"])
+        ]
+        seen_folders, account_recordings = set(), 0
+        while pending:
+            folder_id = pending.pop()
+            if folder_id in seen_folders:
+                continue
+            seen_folders.add(folder_id)
+            for item in drive_list_files(account, f"'{folder_id}' in parents and trashed = false"):
+                file_id, name = item.get("id"), item.get("name")
+                if not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", file_id):
+                    continue
+                if item.get("mimeType") == DRIVE_FOLDER_MIME:
+                    pending.append(file_id)
+                    continue
+                if not isinstance(name, str):
+                    continue
+                match = DRIVE_RECORDING_PATTERN.fullmatch(name)
+                if not match:
+                    continue
+                details = match.groupdict()
+                try:
+                    dt.datetime.strptime(details["started_at"], "%Y%m%d_%H%M%S")
+                except ValueError:
+                    continue
+                username = details["username"]
+                if selected is not None and username not in selected:
+                    continue
+                recordings.setdefault(file_id, {
+                    "drive_id": file_id,
+                    "username": username,
+                    "room_id": details["room_id"],
+                    "started_at": details["started_at"],
+                    "part_number": int(details["part_number"]),
+                    "filename": name,
+                    "file_size": int(item.get("size") or 0),
+                    "created_at": item.get("createdTime", ""),
+                    "drive_account": account.name,
+                })
+                account_recordings += 1
+        if reporter:
+            reporter.event(
+                f"Scanned Drive account {account.name}: {account_recordings} live recording(s) "
+                f"in {len(seen_folders)} LIVEVAULT folder(s)"
+            )
+    return list(recordings.values())
 
 
 def drive_download(account, file_id, dest, callback):
@@ -356,8 +443,8 @@ def list_registered_held(rep):
         after = rows[-1]["id"]
 
 
-def collect(rep, selected, existing, held=()):
-    todo, after = [], None
+def collect(recordings, selected, existing, held=()):
+    todo = []
     per_user = {}
     existing_for_dashboard = {}
     held_by_identity = {
@@ -371,34 +458,28 @@ def collect(rep, selected, existing, held=()):
         )
         for item in held
     }
-    while True:
-        query = "?" + urllib.parse.urlencode({"after": after}) if after else ""
-        _, raw = http(rep.base + "/api/gh/internal/recordings" + query, headers={"Authorization": f"Bearer {rep.token}"}, timeout=30)
-        rows = json.loads(raw).get("recordings", [])
-        for row in rows:
-            username = row["username"]
-            if selected is not None and username not in selected:
-                continue
-            stats = per_user.setdefault(username, {"todo": 0, "have": 0})
-            held_identity = (
-                username,
-                row["room_id"],
-                row["started_at"],
-                row["part_number"],
-                row["filename"],
-                int(row.get("file_size") or 0),
-            )
-            if row["filename"] in existing or held_identity in held_by_identity:
-                stats["have"] += 1
-                asset = existing.get(row["filename"])
-                if asset:
-                    existing_for_dashboard[asset["asset_id"]] = asset
-            else:
-                stats["todo"] += 1
-                todo.append(row)
-        if len(rows) < 200:
-            return todo, per_user, list(existing_for_dashboard.values())
-        after = rows[-1]["drive_id"]
+    for row in recordings:
+        username = row["username"]
+        if selected is not None and username not in selected:
+            continue
+        stats = per_user.setdefault(username, {"todo": 0, "have": 0})
+        held_identity = (
+            username,
+            row["room_id"],
+            row["started_at"],
+            row["part_number"],
+            row["filename"],
+            int(row.get("file_size") or 0),
+        )
+        if row["filename"] in existing or held_identity in held_by_identity:
+            stats["have"] += 1
+            asset = existing.get(row["filename"])
+            if asset:
+                existing_for_dashboard[asset["asset_id"]] = asset
+        else:
+            stats["todo"] += 1
+            todo.append(row)
+    return todo, per_user, list(existing_for_dashboard.values())
 
 
 def run(rep, selected, accounts_arg):
@@ -410,11 +491,12 @@ def run(rep, selected, accounts_arg):
     rep.start(accounts_arg)
     rep.event(f"Connected: {len(accounts)} Drive account(s), library repo {repo}", status="scanning")
     existing, releases = list_existing(repo, token)
-    rep.event(f"GitHub already holds {len(existing)} video(s) in {len(releases)} release folder(s)")
+    rep.event(f"GitHub release inventory: {len(existing)} video(s) in {len(releases)} folder(s)")
     held = list_registered_held(rep)
     if held:
-        rep.event(f"Dashboard also tracks {len(held)} GitHub-only video(s)")
-    todo, per_user, existing_for_dashboard = collect(rep, selected, existing, held)
+        rep.event(f"GitHub held-video archive: {len(held)} registered video(s)")
+    live_recordings = list_live_drive_recordings(accounts, selected, rep)
+    todo, per_user, existing_for_dashboard = collect(live_recordings, selected, existing, held)
     rep.register_existing(existing_for_dashboard)
     for username in sorted(per_user):
         stats = per_user[username]
@@ -423,9 +505,16 @@ def run(rep, selected, accounts_arg):
     total_files = len(todo)
     total_bytes = sum(int(r.get("file_size") or 0) for r in todo)
     if not todo:
-        rep.final("completed", "Nothing to copy: every selected recording is already in GitHub", "ok",
+        have = sum(stats["have"] for stats in per_user.values())
+        rep.final("completed", f"Drive scan complete: {len(live_recordings)} live recording(s), "
+                  f"{have} already in GitHub, nothing to copy", "ok",
                   total_files=0, total_bytes=0)
         return 0
+    rep.event(
+        f"Drive scan complete: {len(live_recordings)} live recording(s), "
+        f"{sum(stats['have'] for stats in per_user.values())} already in GitHub, "
+        f"{total_files} to copy"
+    )
     eta = total_bytes / DEFAULT_RATE + 4 * total_files
     rep.event(f"Counted {total_files} file(s), {fmt_bytes(total_bytes)}. Rough estimate: {fmt_duration(eta)}",
               status="running", total_files=total_files, total_bytes=total_bytes)

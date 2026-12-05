@@ -31,6 +31,8 @@ function createDatabase() {
           return this;
         },
         async first() {
+          if (statement.sql.includes("SELECT job_id FROM transfer_jobs")) return null;
+          if (statement.sql.includes("SELECT COUNT(*) AS count FROM (")) return { count: 803 };
           return { status: "scanning" };
         },
         async all() {
@@ -91,6 +93,68 @@ test("provides complete Drive identity fields to the transfer worker", async () 
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { recordings: [] });
   assert.match(DB.queries.at(-1).sql, /SELECT drive_id, username, room_id, started_at, part_number, filename, file_size FROM recordings/);
+});
+
+test("GitHub library query includes held recordings in its inventory", async () => {
+  const DB = createDatabase();
+  const secret = "test-session-secret";
+  const response = await onRequest({
+    request: new Request("https://dashboard.example/api/gh/library", {
+      headers: { Cookie: await sessionCookie(secret) },
+    }),
+    env: { DB, DASHBOARD_SESSION_SECRET: secret },
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).total, 803);
+  const countQuery = DB.queries.find(({ sql }) => sql.includes("COUNT(*) AS count"));
+  const rowsQuery = DB.queries.find(({ sql }) => sql.includes("LIMIT ? OFFSET ?"));
+  assert.match(countQuery.sql, /FROM held_recordings h/);
+  assert.match(countQuery.sql, /UNION ALL/);
+  assert.match(countQuery.sql, /NOT EXISTS/);
+  assert.match(rowsQuery.sql, /'held' AS source, h\.id AS held_id/);
+  assert.match(rowsQuery.sql, /FROM held_recordings newer/);
+  assert.match(rowsQuery.sql, /newer\.asset_id > g\.asset_id/);
+});
+
+test("queues all-Drive transfer without using stale dashboard row counts", async () => {
+  const DB = createDatabase();
+  const secret = "test-session-secret";
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (input) => {
+    requests.push(String(input));
+    return new Response(null, { status: 204 });
+  };
+
+  try {
+    const response = await onRequest({
+      request: new Request("https://dashboard.example/api/gh/transfer", {
+        method: "POST",
+        headers: {
+          Cookie: await sessionCookie(secret),
+          Origin: "https://dashboard.example",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ accounts: ["all"] }),
+      }),
+      env: {
+        DB,
+        DASHBOARD_SESSION_SECRET: secret,
+        GITHUB_PAT: "github-token",
+        GITHUB_REPOSITORY: "example/videos",
+      },
+    });
+
+    assert.equal(response.status, 202);
+    assert.match(requests[0], /actions\/workflows\/drive-transfer\.yml\/dispatches$/);
+    assert.equal(DB.queries.some(({ sql }) => sql.includes("FROM recordings")), false);
+    const queued = DB.batches.flat().find(({ sql }) => sql.includes("INSERT INTO transfer_jobs"));
+    assert.equal(queued.bindings[1], "all");
+    assert.match(queued.sql, /VALUES \(\?, 'queued', \?, 0, 0, \?, \?\)/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("indexes already-present GitHub assets received in batches", async () => {

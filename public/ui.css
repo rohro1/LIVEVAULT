@@ -34,6 +34,8 @@ input, select { border-radius: 11px; background: #0a1020; }
 table.lv-table { min-width: 0; width: 100%; table-layout: auto; }
 table.lv-table th, table.lv-table td { padding: 11px 12px; vertical-align: middle; }
 table.lv-table tbody tr:hover { background: #ffffff07; }
+table.held-table.lv-table .row-actions { flex-wrap: nowrap; gap: 5px; }
+table.held-table.lv-table .row-actions button { min-height: 34px; padding: 7px 9px; font-size: .76rem; white-space: nowrap; }
 .lv-filter-toggle { display: none; }
 
 /* transfer centre */

@@ -10,7 +10,7 @@
       <div class="section-title">
         <div>
           <h2>Drive to GitHub transfer</h2>
-          <p>Copy tracked Drive recordings that are not in GitHub yet. Older Drive-matched GitHub videos count as already present and are skipped; Drive originals stay in place. Use Drive's bulk action for unlisted LIVEVAULT files.</p>
+          <p>Scan the current LIVEVAULT folders in Google Drive and copy videos that are not in GitHub yet. Dashboard rows are not used as the source inventory; GitHub matches are skipped and Drive originals stay in place.</p>
         </div>
         <div class="row-actions">
           <button id="gh-open-picker" type="button">Copy from Drive</button>
@@ -18,16 +18,17 @@
       </div>
       <div class="lv-stats">
         <div class="lv-stat"><b id="gh-stat-github">-</b><span>In GitHub</span></div>
-        <div class="lv-stat"><b id="gh-stat-drive">-</b><span>Drive records</span></div>
-        <div class="lv-stat"><b id="gh-stat-pending">-</b><span>Waiting to copy</span></div>
-        <div class="lv-stat"><b id="gh-stat-missing">-</b><span>Unavailable</span></div>
+        <div class="lv-stat"><b id="gh-stat-drive">-</b><span>Dashboard Drive rows</span></div>
+        <div class="lv-stat"><b id="gh-stat-pending">-</b><span>Indexed pending</span></div>
+        <div class="lv-stat"><b id="gh-stat-missing">-</b><span>Previously unavailable</span></div>
       </div>
+      <p class="storage-updated">Drive counts above are dashboard index estimates. Each transfer scans the current Drive folders before deciding what to copy.</p>
       <p id="gh-notice" class="gh-notice" role="status" aria-live="polite"></p>
       <div id="gh-picker" class="gh-picker hidden">
         <div class="gh-picker-head">
-          <strong>Choose accounts to copy</strong>
+          <strong>Choose Drive folders to scan</strong>
           <div class="row-actions">
-            <button id="gh-select-all" class="secondary" type="button">Select all</button>
+            <button id="gh-select-all" class="secondary" type="button">Scan all Drives</button>
             <button id="gh-select-none" class="secondary" type="button">Clear</button>
           </div>
         </div>
@@ -74,7 +75,7 @@
       <div class="section-title">
         <div>
           <h2>GitHub video library</h2>
-          <p>Browse GitHub recordings. Search, sorting, and recording filters stay in sync with the Drive Recordings section.</p>
+          <p>Browse all GitHub recordings, including the held-video archive. Search, sorting, and recording filters stay in sync with the Drive Recordings section.</p>
         </div>
         <div class="row-actions">
           <button id="gh-refresh" class="secondary" type="button">Refresh library</button>
@@ -168,7 +169,6 @@
   anchor.insertAdjacentHTML("beforebegin", TEMPLATE);
 
   const $ = (selector) => document.querySelector(selector);
-  const DEFAULT_RATE = 6 * 1024 * 1024;
   const OPEN = new Set(["queued", "scanning", "running"]);
   const notice = $("#gh-notice"), body = $("#gh-recordings"), countOutput = $("#gh-count");
   const pageLabel = $("#gh-page"), pagination = $("#gh-pagination"), accountFilter = $("#gh-filter-account");
@@ -256,7 +256,7 @@
       const row = document.createElement("tr"), cell = document.createElement("td");
       cell.colSpan = 8; cell.className = "empty-state";
       cell.textContent = data.total ? "No recordings match these filters."
-        : data.synced_at ? "No videos found in GitHub releases yet." : "Library has not been synced yet.";
+        : data.synced_at ? "No GitHub recordings found yet." : "Library has not been synced yet.";
       row.append(cell); body.append(row);
     }
     for (const rec of data.recordings) {
@@ -266,12 +266,24 @@
         const cell = document.createElement("td"); cell.textContent = value; row.append(cell);
       }
       const part = document.createElement("td");
-      part.append(link(`part${String(rec.part_number).padStart(3, "0")}`, rec.release_url));
+      const partLabel = `part${String(rec.part_number).padStart(3, "0")}`;
+      if (rec.source === "held") part.textContent = partLabel;
+      else part.append(link(partLabel, rec.release_url));
       const size = document.createElement("td"); size.textContent = formatBytes(rec.file_size);
-      const file = document.createElement("td"); file.append(link("Open", rec.download_url));
+      const file = document.createElement("td");
+      if (rec.source === "held" && /^held_[0-9a-f]{24}$/.test(rec.held_id || "")) {
+        const heldLink = document.createElement("a");
+        heldLink.href = `/api/held/${encodeURIComponent(rec.held_id)}/stream`;
+        heldLink.textContent = "Play";
+        file.append(heldLink);
+      } else {
+        file.append(link("Open", rec.download_url));
+      }
       const duration = document.createElement("td"); duration.textContent = formatDuration(rec.duration_seconds);
       if (duration.textContent === "Unavailable") duration.title = "No matching Drive entry with a known duration.";
-      const actions = document.createElement("td"); actions.append(link("View release", rec.release_url));
+      const actions = document.createElement("td");
+      if (rec.source === "held") actions.textContent = "GitHub-only";
+      else actions.append(link("View release", rec.release_url));
       row.append(part, size, file, duration, actions);
       body.append(row);
     }
@@ -289,7 +301,9 @@
     syncing = true; refreshButton.disabled = true;
     try {
       const result = await api("/api/gh/library/sync", { method: "POST", body: "{}" });
-      if (manual) showNotice(result.skipped ? "Library was synced moments ago." : `Library synced: ${result.assets} video(s) in ${result.releases} release folder(s).`);
+      if (manual) showNotice(result.skipped
+        ? "Library was synced moments ago."
+        : `Release assets synced: ${result.assets} video(s) in ${result.releases} folder(s). Held videos are included in the library.`);
       return result;
     } catch (error) {
       showNotice(`Library sync failed: ${error.message}`, true);
@@ -329,31 +343,53 @@
   }
   function updateEstimate() {
     if (!plan) return;
+    if (selected.has("all")) {
+      estimate.textContent = "The transfer will scan all current LIVEVAULT folders in Google Drive, then skip videos already in GitHub.";
+      startButton.disabled = jobActive;
+      return;
+    }
     const chosen = plan.users.filter((u) => selected.has(u.username));
-    const files = chosen.reduce((t, u) => t + u.pending, 0);
-    const bytes = chosen.reduce((t, u) => t + u.pending_bytes, 0);
-    const measured = plan.rate_bps > 0;
-    const seconds = bytes / (measured ? plan.rate_bps : DEFAULT_RATE) + (measured ? 0 : files * 4);
-    estimate.textContent = files
-      ? `${files} file(s) · ${formatBytes(bytes)} · about ${formatEta(seconds)} (${measured ? "based on your last transfer" : "rough estimate"})`
-      : "Select at least one account that has files waiting.";
-    startButton.disabled = !files || jobActive;
+    estimate.textContent = chosen.length
+      ? "Selected accounts will be scanned from their current LIVEVAULT Drive folders; dashboard counts are not used to decide what is copied."
+      : "Select all Drive folders or one or more accounts to scan.";
+    startButton.disabled = !selected.size || jobActive;
   }
   function renderPicker() {
     if (!plan) return;
     userList.replaceChildren();
+    const allItem = document.createElement("li"), allLabel = document.createElement("label");
+    allLabel.className = "gh-user";
+    const allBox = document.createElement("input");
+    allBox.type = "checkbox";
+    allBox.value = "all";
+    allBox.checked = selected.has("all");
+    const allName = document.createElement("span");
+    allName.className = "gh-user-name";
+    allName.textContent = "All LIVEVAULT folders";
+    const allMeta = document.createElement("span");
+    allMeta.className = "gh-user-meta";
+    allMeta.textContent = "Scan every configured Drive";
+    allLabel.classList.toggle("is-checked", allBox.checked);
+    allBox.addEventListener("change", () => {
+      selected = allBox.checked ? new Set(["all"]) : new Set();
+      renderPicker();
+    });
+    allLabel.append(allBox, allName, allMeta);
+    allItem.append(allLabel);
+    userList.append(allItem);
     for (const user of plan.users) {
-      if (user.pending === 0) selected.delete(user.username);
       const item = document.createElement("li"), label = document.createElement("label");
       label.className = "gh-user";
       const box = document.createElement("input");
-      box.type = "checkbox"; box.value = user.username; box.checked = selected.has(user.username); box.disabled = user.pending === 0;
+      box.type = "checkbox"; box.value = user.username; box.checked = selected.has(user.username);
       const name = document.createElement("span"); name.className = "gh-user-name"; name.textContent = user.username;
       const meta = document.createElement("span"); meta.className = "gh-user-meta";
-      meta.textContent = user.pending ? `${user.pending} to copy · ${formatBytes(user.pending_bytes)}` : user.unavailable ? `${user.unavailable} unavailable` : "All in GitHub";
+      meta.textContent = "Scan current Drive folder";
       label.classList.toggle("is-checked", box.checked);
-      label.classList.toggle("is-done", user.pending === 0);
       box.addEventListener("change", () => {
+        selected.delete("all");
+        allBox.checked = false;
+        allLabel.classList.remove("is-checked");
         if (box.checked) selected.add(user.username); else selected.delete(user.username);
         label.classList.toggle("is-checked", box.checked);
         updateEstimate();
@@ -526,15 +562,14 @@
     if (!picker.classList.contains("hidden")) { picker.classList.add("hidden"); return; }
     try {
       await loadPlan();
-      selected = new Set(plan.users.filter((u) => u.pending > 0).map((u) => u.username));
+      selected = new Set(["all"]);
       picker.classList.remove("hidden");
       renderPicker();
     } catch (error) { showNotice(error.message, true); }
   });
   $("#gh-close-picker").addEventListener("click", () => picker.classList.add("hidden"));
   $("#gh-select-all").addEventListener("click", () => {
-    if (!plan) return;
-    selected = new Set(plan.users.filter((u) => u.pending > 0).map((u) => u.username)); renderPicker();
+    selected = new Set(["all"]); renderPicker();
   });
   $("#gh-select-none").addEventListener("click", () => { selected.clear(); renderPicker(); });
   $("#gh-retry-missing").addEventListener("click", async () => {
@@ -544,7 +579,10 @@
   startButton.addEventListener("click", async () => {
     startButton.disabled = true;
     try {
-      await api("/api/gh/transfer", { method: "POST", body: JSON.stringify({ accounts: [...selected] }) });
+      await api("/api/gh/transfer", {
+        method: "POST",
+        body: JSON.stringify({ accounts: selected.has("all") ? ["all"] : [...selected] }),
+      });
       picker.classList.add("hidden");
       jobId = null; lastEventId = 0; logLines = []; logOpen = true; applyLogOpen();
       showNotice("Transfer queued.");
