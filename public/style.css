@@ -209,7 +209,7 @@ button.link-button {
   text-decoration: underline;
 }
 .player-dialog {
-  width: min(96vw, 960px);
+  width: min(92vw, 760px);
   max-height: 94vh;
   max-height: 94dvh;
   padding: 0;
@@ -230,12 +230,23 @@ button.link-button {
 }
 .player-header h2 { overflow-wrap: anywhere; }
 .player-header p { margin: 6px 0 0; color: #9da8c2; font-size: .85rem; }
+.player-close {
+  flex: 0 0 auto;
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  background: #25304a;
+  color: #e5eaff;
+  font-size: 1.4rem;
+  line-height: 1;
+}
 #recording-video {
   display: block;
   width: 100%;
   max-width: 100%;
   height: auto;
-  max-height: 72vh;
+  max-height: 68vh;
   aspect-ratio: auto 16 / 9;
   object-fit: contain;
   background: #000;

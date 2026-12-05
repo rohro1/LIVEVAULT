@@ -1475,6 +1475,7 @@ function openPlayer({ driveId, src, filename, meta, driveUrl }) {
   if (!playerDialog.open) playerDialog.showModal();
   recordingVideo.play().catch(() => {});
 }
+window.lvOpenRecordingPlayer = openPlayer;
 
 recordingsBody.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-action='play-recording']");

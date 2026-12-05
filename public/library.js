@@ -294,14 +294,29 @@
       else part.append(link(partLabel, rec.release_url));
       const size = document.createElement("td"); size.textContent = formatBytes(rec.file_size);
       const file = document.createElement("td");
-      if (rec.source === "held" && /^held_[0-9a-f]{24}$/.test(rec.held_id || "")) {
-        const heldLink = document.createElement("a");
-        heldLink.href = `/api/held/${encodeURIComponent(rec.held_id)}/stream`;
-        heldLink.textContent = "Play";
-        file.append(heldLink);
-      } else {
-        file.append(link("Open", rec.download_url));
-      }
+      const playButton = document.createElement("button");
+      playButton.className = "secondary";
+      playButton.type = "button";
+      playButton.textContent = "Play";
+      playButton.addEventListener("click", () => {
+        const src = rec.source === "held" && /^held_[0-9a-f]{24}$/.test(rec.held_id || "")
+          ? `/api/held/${encodeURIComponent(rec.held_id)}/stream`
+          : rec.download_url;
+        if (!src) {
+          showNotice("This recording does not have a playable GitHub file URL.", true);
+          return;
+        }
+        if (typeof window.lvOpenRecordingPlayer !== "function") {
+          showNotice("The video player is not ready. Refresh the page and try again.", true);
+          return;
+        }
+        window.lvOpenRecordingPlayer({
+          src,
+          filename: rec.filename,
+          meta: `@${rec.username} · started ${started} ET · ${partLabel} · ${formatDuration(rec.duration_seconds)}`,
+        });
+      });
+      file.append(playButton);
       const duration = document.createElement("td"); duration.textContent = formatDuration(rec.duration_seconds);
       if (duration.textContent === "Unavailable") duration.title = "No matching Drive entry with a known duration.";
       const actions = document.createElement("td");
