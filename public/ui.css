@@ -100,10 +100,12 @@ table.lv-table tbody tr { height: auto; }
   table.lv-table .recording-filter-row { display: none; grid-template-columns: 1fr 1fr; gap: 10px; padding: 12px; }
   table.lv-table.filters-open .recording-filter-row { display: grid; }
   table.lv-table .recording-filter-row th { border: 0; padding: 0; }
-  table.lv-table tbody tr { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; padding: 14px; border-top: 1px solid var(--lv-line); }
-  table.lv-table tbody td { border: 0; padding: 0; white-space: normal; overflow-wrap: anywhere; }
-  table.lv-table tbody td::before { content: attr(data-label); display: block; color: var(--lv-muted); font-size: .66rem; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 2px; }
+  table.lv-table tbody tr { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 10px; padding: 10px; border-top: 1px solid var(--lv-line); }
+  table.lv-table tbody td { border: 0; padding: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+  table.lv-table tbody td::before { content: attr(data-label); display: inline; color: var(--lv-muted); font-size: .6rem; text-transform: uppercase; letter-spacing: .04em; margin-right: 4px; }
   table.lv-table tbody td.empty-state { grid-column: 1 / -1; }
   table.lv-table tbody td.empty-state::before { display: none; }
   table.lv-table tbody td:last-child { grid-column: 1 / -1; }
+  table.lv-table tbody td:last-child .row-actions { flex-wrap: nowrap; gap: 6px; }
+  table.lv-table tbody td:last-child .row-actions button { flex: 0 1 auto; white-space: nowrap; }
 }
