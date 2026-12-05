@@ -28,7 +28,7 @@ input, select { border-radius: 11px; background: #0a1020; }
 :root[data-transfer="running"] .lv-tab[data-tab="github"]::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--lv-good); box-shadow: 0 0 10px var(--lv-good); animation: lv-pulse 1.4s infinite; }
 @keyframes lv-pulse { 50% { opacity: .35; } }
 
-/* tables: autofit columns and height, cards on mobile */
+/* Keep recording rows compact; the table wrapper handles horizontal overflow. */
 .table-wrap { border: 1px solid var(--lv-line); border-radius: 14px; background: #0b1121; overflow-x: auto; }
 .recordings-table-content { width: 100%; min-width: 100%; }
 table.lv-table { min-width: 0; width: 100%; table-layout: auto; }
@@ -94,18 +94,13 @@ table.lv-table tbody tr { height: auto; }
   .row-actions button, .gh-picker .row-actions button { flex: 1; }
   .lv-filter-toggle { display: inline-flex; align-items: center; justify-content: center; }
 
-  .recordings-table-content { width: 100%; }
-  table.lv-table, table.lv-table thead, table.lv-table tbody, table.lv-table tr, table.lv-table td, table.lv-table th { display: block; width: 100%; }
-  table.lv-table thead tr:first-child { display: none; }
-  table.lv-table .recording-filter-row { display: none; grid-template-columns: 1fr 1fr; gap: 10px; padding: 12px; }
-  table.lv-table.filters-open .recording-filter-row { display: grid; }
-  table.lv-table .recording-filter-row th { border: 0; padding: 0; }
-  table.lv-table tbody tr { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 10px; padding: 10px; border-top: 1px solid var(--lv-line); }
-  table.lv-table tbody td { border: 0; padding: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
-  table.lv-table tbody td::before { content: attr(data-label); display: inline; color: var(--lv-muted); font-size: .6rem; text-transform: uppercase; letter-spacing: .04em; margin-right: 4px; }
-  table.lv-table tbody td.empty-state { grid-column: 1 / -1; }
-  table.lv-table tbody td.empty-state::before { display: none; }
-  table.lv-table tbody td:last-child { grid-column: 1 / -1; }
+  table.lv-table { display: table; width: max-content; min-width: 1150px; table-layout: auto; }
+  table.lv-table thead { display: table-header-group; }
+  table.lv-table tbody { display: table-row-group; }
+  table.lv-table tr { display: table-row; width: auto; }
+  table.lv-table th, table.lv-table td { display: table-cell; width: auto; white-space: nowrap; }
+  table.lv-table .recording-filter-row { display: none; }
+  table.lv-table.filters-open .recording-filter-row { display: table-row; }
   table.lv-table tbody td:last-child .row-actions { flex-wrap: nowrap; gap: 6px; }
   table.lv-table tbody td:last-child .row-actions button { flex: 0 1 auto; white-space: nowrap; }
 }
