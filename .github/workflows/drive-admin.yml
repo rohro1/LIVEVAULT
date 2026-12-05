@@ -15,11 +15,12 @@ on:
           - storage-usage
           - held-to-drive
           - held-delete
+          - drive-verify
           - drive-to-github
           - drive-to-github-all
           - drive-to-github-batch
       drive_id:
-        description: Verified Drive file ID or held-video ID (for single-item operations)
+        description: Drive file ID to verify, or verified ID for single-item operations
         required: false
         type: string
       transfer_mode:

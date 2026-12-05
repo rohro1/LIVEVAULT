@@ -6,7 +6,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 
@@ -22,12 +22,54 @@ from drive_admin import (
     transfer_all_drive_recordings_to_github,
     transfer_drive_recording_to_github,
     transfer_drive_recordings_batch,
+    verify_drive_file_across_accounts,
 )
 from github_storage import GitHubStorageError
 from record import APIError
 
 
 class DriveAdminTests(unittest.TestCase):
+    def test_drive_verification_checks_all_configured_accounts_without_dashboard(self):
+        output = io.StringIO()
+        accounts = [{"name": "drive1"}, {"name": "drive2"}]
+        with patch("drive_admin.drive_accounts", return_value=accounts), patch(
+            "drive_admin.refresh_token", side_effect=["token-one", "token-two"]
+        ), patch(
+            "drive_admin.drive_file",
+            side_effect=[
+                APIError(404),
+                {
+                    "id": "1--TgKGEUrNO3l9_l1ljcuvWip5KyPsI1",
+                    "name": "recording.mp4",
+                    "size": "123",
+                },
+            ],
+        ) as drive_file_lookup, patch(
+            "drive_admin.dashboard_request"
+        ) as dashboard, redirect_stdout(output):
+            verify_drive_file_across_accounts("1--TgKGEUrNO3l9_l1ljcuvWip5KyPsI1")
+
+        self.assertEqual(
+            drive_file_lookup.call_args_list,
+            [
+                call("1--TgKGEUrNO3l9_l1ljcuvWip5KyPsI1", "token-one"),
+                call("1--TgKGEUrNO3l9_l1ljcuvWip5KyPsI1", "token-two"),
+            ],
+        )
+        dashboard.assert_not_called()
+        self.assertIn("file visible in Drive account=drive2", output.getvalue())
+
+    def test_drive_verification_reports_unavailable_without_claiming_deleted(self):
+        output = io.StringIO()
+        accounts = [{"name": "drive1"}, {"name": "drive2"}]
+        with patch("drive_admin.drive_accounts", return_value=accounts), patch(
+            "drive_admin.refresh_token", side_effect=["token-one", "token-two"]
+        ), patch("drive_admin.drive_file", side_effect=APIError(404)), redirect_stdout(output):
+            verify_drive_file_across_accounts("1--TgKGEUrNO3l9_l1ljcuvWip5KyPsI1")
+
+        self.assertIn("not visible in any configured Drive account", output.getvalue())
+        self.assertIn("cannot distinguish deletion from missing access", output.getvalue())
+
     def test_bulk_github_migration_pages_all_recordings(self):
         first_page = [
             {"drive_id": f"drive_file_{10001 + index:05}"}

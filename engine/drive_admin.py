@@ -71,6 +71,60 @@ def drive_file(file_id, token):
     return json.loads(raw)
 
 
+def verify_drive_file_across_accounts(file_id):
+    if not isinstance(file_id, str) or not re.fullmatch(
+        r"[A-Za-z0-9_-]{10,200}", file_id
+    ):
+        raise ValueError("Invalid Google Drive file ID")
+
+    accounts = drive_accounts()
+    unavailable = []
+    failures = []
+    for account in accounts:
+        account_name = account["name"]
+        try:
+            metadata = drive_file(file_id, refresh_token(account))
+        except APIError as error:
+            if error.status_code == 404:
+                unavailable.append(account_name)
+                print(f"RESULT: file not visible in Drive account={account_name} (HTTP 404)")
+                continue
+            failures.append(account_name)
+            print(
+                f"WARNING: could not check Drive account={account_name} "
+                f"(HTTP {error.status_code})"
+            )
+            continue
+        except (NetworkError, OSError, RuntimeError, ValueError) as error:
+            failures.append(account_name)
+            print(
+                f"WARNING: could not check Drive account={account_name} "
+                f"({type(error).__name__})"
+            )
+            continue
+
+        if metadata.get("id") != file_id:
+            failures.append(account_name)
+            print(f"WARNING: Drive account={account_name} returned a mismatched file ID")
+            continue
+        print(
+            f"RESULT: file visible in Drive account={account_name}; "
+            f"name={metadata.get('name', 'unknown')}; "
+            f"size_bytes={metadata.get('size', 'unknown')}; "
+            f"trashed={str(bool(metadata.get('trashed', False))).lower()}"
+        )
+
+    if failures:
+        raise RuntimeError(
+            f"Drive verification incomplete for {len(failures)} configured account(s)"
+        )
+    if unavailable and len(unavailable) == len(accounts):
+        print(
+            "RESULT: file is not visible in any configured Drive account. "
+            "HTTP 404 cannot distinguish deletion from missing access."
+        )
+
+
 def probe_drive_duration(file_id, token):
     query = urllib.parse.urlencode({
         "alt": "media",
@@ -1079,6 +1133,9 @@ def main():
         return
     if action == "held-to-drive":
         transfer_held_recordings_to_drive(drive_id or None, transfer_mode)
+        return
+    if action == "drive-verify" and drive_id:
+        verify_drive_file_across_accounts(drive_id)
         return
     if action == "drive-to-github" and drive_id:
         transfer_drive_recording_to_github(drive_id, transfer_mode)
