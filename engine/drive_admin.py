@@ -131,6 +131,55 @@ def verify_drive_file_across_accounts(file_id):
         )
     return found
 
+def livevault_drive_recordings(token, drive_account):
+    recording_pattern = re.compile(
+        r"^(?P<username>[a-z0-9._]{1,24})_(?P<room_id>.+)_"
+        r"(?P<started_at>\d{8}_\d{6})_part(?P<part_number>\d{3,})\.mp4$"
+    )
+    pending = [
+        folder["id"]
+        for folder in drive_folders("LIVEVAULT", None, token)
+        if isinstance(folder.get("id"), str)
+    ]
+    seen_folders = set()
+    recordings = {}
+    while pending:
+        folder_id = pending.pop()
+        if folder_id in seen_folders:
+            continue
+        seen_folders.add(folder_id)
+        for item in drive_children(folder_id, token):
+            file_id = item.get("id")
+            name = item.get("name")
+            if not isinstance(file_id, str) or not re.fullmatch(
+                r"[A-Za-z0-9_-]{10,200}", file_id
+            ):
+                continue
+            if item.get("mimeType") == DRIVE_FOLDER_MIME:
+                pending.append(file_id)
+                continue
+            if not isinstance(name, str):
+                continue
+            match = recording_pattern.fullmatch(name)
+            if not match:
+                continue
+            details = match.groupdict()
+            started_at = details["started_at"]
+            try:
+                datetime.datetime.strptime(started_at, "%Y%m%d_%H%M%S")
+            except ValueError:
+                continue
+            recordings[file_id] = {
+                "drive_id": file_id,
+                "username": details["username"],
+                "room_id": details["room_id"],
+                "started_at": started_at,
+                "part_number": int(details["part_number"]),
+                "filename": name,
+                "drive_account": drive_account,
+            }
+    return [recordings[file_id] for file_id in sorted(recordings)]
+
 
 def probe_drive_duration(file_id, token):
     query = urllib.parse.urlencode({
@@ -151,30 +200,34 @@ def probe_drive_duration(file_id, token):
                 while chunk := response.read(1024 * 1024):
                     video.write(chunk)
             video.flush()
-            try:
-                result = subprocess.run(
-                    [
-                        "ffprobe",
-                        "-v", "error",
-                        "-show_entries", "format=duration",
-                        "-of", "default=noprint_wrappers=1:nokey=1",
-                        video.name,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                    check=False,
-                )
-            except FileNotFoundError:
-                raise RuntimeError("ffprobe is not installed") from None
-            except subprocess.TimeoutExpired:
-                raise RuntimeError("Google Drive video duration probe timed out") from None
+            return probe_video_duration(video.name)
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"Google Drive video download failed (HTTP {exc.code})") from None
     except urllib.error.URLError as exc:
         raise RuntimeError(
             f"Google Drive video download failed ({exc.reason.__class__.__name__})"
         ) from None
+
+
+def probe_video_duration(path):
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except FileNotFoundError:
+        raise RuntimeError("ffprobe is not installed") from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Google Drive video duration probe timed out") from None
     if result.returncode:
         raise RuntimeError("ffprobe could not read the Google Drive video")
     try:
@@ -625,11 +678,11 @@ def organize_recordings(token, drive_account="drive1"):
     )
 
 
-def delete_recording(file_id, token):
+def delete_recording(file_id, token, recording=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", file_id):
         raise ValueError("Invalid Google Drive file ID")
     path = "/api/internal/recordings/" + urllib.parse.quote(file_id, safe="")
-    record = dashboard_request(path)
+    record = recording if recording is not None else dashboard_request(path)
     if record.get("drive_id") != file_id or not record.get("filename"):
         raise RuntimeError("Recording metadata did not match the requested Drive file")
     try:
@@ -640,7 +693,7 @@ def delete_recording(file_id, token):
         print("WARNING: Google Drive file was already missing; removing its dashboard row")
     else:
         if metadata.get("id") != file_id or metadata.get("name") != record["filename"]:
-            raise RuntimeError("Google Drive file did not match the dashboard recording")
+            raise RuntimeError("Google Drive file did not match the recording metadata")
         if metadata.get("trashed", False):
             print("WARNING: Google Drive file was already in the trash")
         else:
@@ -716,11 +769,25 @@ def transfer_drive_recording_to_github(
     if not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", file_id):
         raise ValueError("Invalid Google Drive file ID")
     if recording is None:
-        recording = dashboard_request(
-            "/api/internal/recordings/" + urllib.parse.quote(file_id, safe="")
-        )
+        for account in drive_accounts():
+            candidate_token = refresh_token(account)
+            recording = next(
+                (
+                    candidate
+                    for candidate in livevault_drive_recordings(
+                        candidate_token, account["name"]
+                    )
+                    if candidate["drive_id"] == file_id
+                ),
+                None,
+            )
+            if recording is not None:
+                token = candidate_token
+                break
+        if recording is None:
+            raise RuntimeError("Drive file was not found in a LIVEVAULT folder")
     if recording.get("drive_id") != file_id:
-        raise RuntimeError("Dashboard recording did not match the requested Drive file")
+        raise RuntimeError("Drive recording did not match the requested file")
     if token is None:
         account_name = recording.get("drive_account") or "drive1"
         account = next(
@@ -743,7 +810,7 @@ def transfer_drive_recording_to_github(
         or metadata.get("name") != recording.get("filename")
         or metadata.get("trashed", False)
     ):
-        raise RuntimeError("Google Drive file did not match its dashboard recording")
+        raise RuntimeError("Google Drive file did not match its recording metadata")
     try:
         expected_size = int(metadata.get("size", 0))
     except (TypeError, ValueError):
@@ -780,8 +847,19 @@ def transfer_drive_recording_to_github(
                     f"for {recording['filename']}"
                 )
                 if mode == "move":
-                    delete_recording(file_id, token)
+                    delete_recording(file_id, token, recording)
                 return
+        duration_seconds = None
+        video_metadata = metadata.get("videoMediaMetadata")
+        if isinstance(video_metadata, dict):
+            try:
+                duration_millis = float(video_metadata.get("durationMillis", 0))
+                if math.isfinite(duration_millis) and duration_millis > 0:
+                    duration_seconds = duration_millis / 1000
+            except (TypeError, ValueError):
+                pass
+        if duration_seconds is None:
+            duration_seconds = probe_video_duration(path)
         held_upload(
             path,
             recording["filename"],
@@ -789,12 +867,12 @@ def transfer_drive_recording_to_github(
             recording["room_id"],
             recording["started_at"],
             recording["part_number"],
-            float(recording["duration_seconds"]),
+            duration_seconds,
             reason="Copied from Google Drive",
         )
 
     if mode == "move":
-        delete_recording(file_id, token)
+        delete_recording(file_id, token, recording)
     print(f"RESULT: recording transferred from Drive to GitHub ({mode})")
 
 
@@ -820,54 +898,35 @@ def transfer_all_drive_recordings_to_github(mode):
             )
             continue
 
-        after = None
-        while True:
-            parameters = {"drive_account": account_name}
-            if after:
-                parameters["after"] = after
-            path = "/api/internal/recordings/transfer-to-github?" + urllib.parse.urlencode(
-                parameters
-            )
-            page = dashboard_request(path).get("recordings", [])
-            if not isinstance(page, list):
-                raise RuntimeError("Dashboard returned an invalid Drive recording list")
-            if not page:
-                break
-
-            for recording in page:
-                checked += 1
-                file_id = recording.get("drive_id")
-                try:
-                    if not isinstance(file_id, str):
-                        raise ValueError("Dashboard returned a recording without a Drive ID")
-                    transfer_drive_recording_to_github(
-                        file_id,
-                        mode,
-                        recording=recording,
-                        token=token,
-                        held_by_identity=held_by_identity,
-                    )
-                    transferred += 1
-                except (
-                    APIError,
-                    GitHubStorageError,
-                    KeyError,
-                    NetworkError,
-                    OSError,
-                    RuntimeError,
-                    TypeError,
-                    ValueError,
-                ) as error:
-                    failed += 1
-                    filename = recording.get("filename", "unidentified recording")
-                    print(
-                        f"WARNING: could not transfer {filename} from "
-                        f"{account_name}; source remains in Drive ({error})"
-                    )
-
-            after = page[-1].get("drive_id")
-            if not isinstance(after, str) or len(page) < 200:
-                break
+        recordings = livevault_drive_recordings(token, account_name)
+        for recording in recordings:
+            checked += 1
+            file_id = recording["drive_id"]
+            try:
+                transfer_drive_recording_to_github(
+                    file_id,
+                    mode,
+                    recording=recording,
+                    token=token,
+                    held_by_identity=held_by_identity,
+                )
+                transferred += 1
+            except (
+                APIError,
+                GitHubStorageError,
+                KeyError,
+                NetworkError,
+                OSError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+            ) as error:
+                failed += 1
+                filename = recording.get("filename", "unidentified recording")
+                print(
+                    f"WARNING: could not transfer {filename} from "
+                    f"{account_name}; source remains in Drive ({error})"
+                )
 
     print(
         f"RESULT: Drive-to-GitHub migration complete; mode={mode}; "
@@ -899,13 +958,11 @@ def transfer_drive_recordings_batch(drive_account, after, max_recordings, mode):
         dashboard_request("/api/internal/held").get("held", [])
     )
     token = refresh_token(account)
-    parameters = {"drive_account": drive_account}
+    recordings = livevault_drive_recordings(token, drive_account)
     if after:
-        parameters["after"] = after
-    path = "/api/internal/recordings/transfer-to-github?" + urllib.parse.urlencode(parameters)
-    recordings = dashboard_request(path).get("recordings", [])
-    if not isinstance(recordings, list):
-        raise RuntimeError("Dashboard returned an invalid Drive recording list")
+        recordings = [
+            recording for recording in recordings if recording["drive_id"] > after
+        ]
 
     cursor = after
     processed = 0
@@ -914,10 +971,8 @@ def transfer_drive_recordings_batch(drive_account, after, max_recordings, mode):
     failed = False
     checked = 0
     for recording in recordings[:max_recordings]:
-        file_id = recording.get("drive_id")
+        file_id = recording["drive_id"]
         try:
-            if not isinstance(file_id, str):
-                raise ValueError("Dashboard returned a recording without a Drive ID")
             transfer_drive_recording_to_github(
                 file_id,
                 mode,
@@ -1000,7 +1055,7 @@ def transfer_drive_recordings_batch(drive_account, after, max_recordings, mode):
         processed += 1
         checked += 1
 
-    has_more = failed or len(recordings) > checked or len(recordings) == 200
+    has_more = failed or len(recordings) > checked
     print(
         f"RESULT: batch complete; account={drive_account}; mode={mode}; "
         f"transferred_or_verified={processed}; "

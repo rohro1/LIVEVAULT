@@ -71,7 +71,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install FFmpeg for videos without Drive duration metadata
-        if: inputs.action == 'backfill-durations'
+        if: >-
+          inputs.action == 'backfill-durations' ||
+          inputs.action == 'drive-to-github' ||
+          inputs.action == 'drive-to-github-all' ||
+          inputs.action == 'drive-to-github-batch'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
       - name: Run Drive operation
         env:

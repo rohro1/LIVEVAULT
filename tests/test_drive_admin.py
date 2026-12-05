@@ -17,6 +17,7 @@ from drive_admin import (
     dashboard_request,
     delete_recording,
     drive_file,
+    livevault_drive_recordings,
     move_drive_item,
     organize_recordings,
     probe_drive_duration,
@@ -73,22 +74,27 @@ class DriveAdminTests(unittest.TestCase):
 
     def test_bulk_github_migration_pages_all_recordings(self):
         first_page = [
-            {"drive_id": f"drive_file_{10001 + index:05}"}
+            {
+                "drive_id": f"drive_file_{10001 + index:05}",
+                "username": "alice",
+                "room_id": "room",
+                "started_at": "20261108_120000",
+                "part_number": index + 1,
+                "filename": f"alice_room_20261108_120000_part{index + 1:03}.mp4",
+                "drive_account": "drive1",
+            }
             for index in range(200)
         ]
-        requests = []
 
         def dashboard(path, method="GET", body=None):
-            requests.append(path)
-            if path == "/api/internal/held":
-                return {"held": []}
-            if "after=drive_file_10200" in path:
-                return {"recordings": []}
-            return {"recordings": first_page}
+            self.assertEqual(path, "/api/internal/held")
+            return {"held": []}
 
         with patch("drive_admin.drive_accounts", return_value=[{"name": "drive1"}]), patch(
             "drive_admin.refresh_token", return_value="access-token"
         ), patch("drive_admin.dashboard_request", side_effect=dashboard), patch(
+            "drive_admin.livevault_drive_recordings", return_value=first_page
+        ), patch(
             "drive_admin.transfer_drive_recording_to_github"
         ) as transfer:
             transfer_all_drive_recordings_to_github("copy")
@@ -96,35 +102,144 @@ class DriveAdminTests(unittest.TestCase):
         self.assertEqual(transfer.call_count, 200)
         self.assertEqual(transfer.call_args_list[0].args[0], "drive_file_10001")
         self.assertEqual(transfer.call_args_list[-1].args[0], "drive_file_10200")
-        self.assertTrue(any("drive_account=drive1" in path for path in requests))
-        self.assertTrue(any("after=drive_file_10200" in path for path in requests))
         self.assertTrue(all(call.args[1] == "copy" for call in transfer.call_args_list))
 
     def test_github_migration_batch_caps_items_and_reports_resume_cursor(self):
         recordings = [
-            {"drive_id": f"drive_file_1000{index}", "filename": f"part{index:03}.mp4"}
+            {
+                "drive_id": f"drive_file_1000{index}",
+                "filename": f"alice_room_20261108_120000_part{index:03}.mp4",
+                "username": "alice",
+                "room_id": "room",
+                "started_at": "20261108_120000",
+                "part_number": index,
+            }
             for index in range(1, 4)
         ]
-        requests = []
         output = io.StringIO()
 
         def dashboard(path, method="GET", body=None):
-            requests.append(path)
-            if path == "/api/internal/held":
-                return {"held": []}
-            return {"recordings": recordings}
+            self.assertEqual(path, "/api/internal/held")
+            return {"held": []}
 
         with patch("drive_admin.drive_accounts", return_value=[{"name": "drive1"}]), patch(
             "drive_admin.refresh_token", return_value="access-token"
         ), patch("drive_admin.dashboard_request", side_effect=dashboard), patch(
+            "drive_admin.livevault_drive_recordings", return_value=recordings
+        ), patch(
             "drive_admin.transfer_drive_recording_to_github"
         ) as transfer, redirect_stdout(output):
             transfer_drive_recordings_batch("drive1", "", 2, "copy")
 
         self.assertEqual(transfer.call_count, 2)
         self.assertIn("NEXT_DRIVE_ID=drive_file_10002", output.getvalue())
-        self.assertTrue(any("drive_account=drive1" in path for path in requests))
-        self.assertFalse(any("after=" in path for path in requests))
+
+    def test_batch_resume_cursor_filters_drive_inventory(self):
+        recordings = [
+            {"drive_id": f"drive_file_1000{index}", "filename": f"part{index}.mp4"}
+            for index in range(1, 4)
+        ]
+        output = io.StringIO()
+
+        with patch("drive_admin.drive_accounts", return_value=[{"name": "drive1"}]), patch(
+            "drive_admin.refresh_token", return_value="access-token"
+        ), patch(
+            "drive_admin.dashboard_request", return_value={"held": []}
+        ), patch(
+            "drive_admin.livevault_drive_recordings", return_value=recordings
+        ), patch(
+            "drive_admin.transfer_drive_recording_to_github"
+        ) as transfer, redirect_stdout(output):
+            transfer_drive_recordings_batch(
+                "drive1", "drive_file_10001", 10, "copy"
+            )
+
+        self.assertEqual(
+            [call.args[0] for call in transfer.call_args_list],
+            ["drive_file_10002", "drive_file_10003"],
+        )
+        self.assertIn("NEXT_DRIVE_ID=drive_file_10003", output.getvalue())
+
+    def test_drive_inventory_walks_livevault_folders_and_ignores_dashboard(self):
+        root = {"id": "root_folder_12345", "mimeType": "application/vnd.google-apps.folder"}
+        user = {"id": "user_folder_12345", "mimeType": "application/vnd.google-apps.folder"}
+        date = {"id": "date_folder_12345", "mimeType": "application/vnd.google-apps.folder"}
+        video = {
+            "id": "drive_file_12345",
+            "name": "alice_room_20261108_120000_part001.mp4",
+            "mimeType": "video/mp4",
+        }
+
+        with patch("drive_admin.drive_folders", return_value=[root]), patch(
+            "drive_admin.drive_children",
+            side_effect=[
+                [user],
+                [date],
+                [video, {"id": "other_file_12345", "name": "unrelated.mp4"}],
+            ],
+        ) as children:
+            recordings = livevault_drive_recordings("access-token", "drive2")
+
+        self.assertEqual(
+            recordings,
+            [{
+                "drive_id": "drive_file_12345",
+                "username": "alice",
+                "room_id": "room",
+                "started_at": "20261108_120000",
+                "part_number": 1,
+                "filename": "alice_room_20261108_120000_part001.mp4",
+                "drive_account": "drive2",
+            }],
+        )
+        self.assertEqual(children.call_count, 3)
+
+    def test_single_transfer_uses_drive_inventory_and_metadata(self):
+        recording = {
+            "drive_id": "drive_file_12345",
+            "username": "alice",
+            "room_id": "room",
+            "started_at": "20261108_120000",
+            "part_number": 1,
+            "filename": "alice_room_20261108_120000_part001.mp4",
+            "drive_account": "drive1",
+        }
+
+        def dashboard(path, method="GET", body=None):
+            self.assertEqual(path, "/api/internal/held")
+            return {"held": []}
+
+        def download(_file_id, _token, path):
+            Path(path).write_bytes(b"video")
+
+        with patch("drive_admin.drive_accounts", return_value=[{"name": "drive1"}]), patch(
+            "drive_admin.refresh_token", return_value="access-token"
+        ), patch(
+            "drive_admin.livevault_drive_recordings", return_value=[recording]
+        ), patch(
+            "drive_admin.drive_file",
+            return_value={
+                "id": recording["drive_id"],
+                "name": recording["filename"],
+                "size": "5",
+                "trashed": False,
+                "videoMediaMetadata": {"durationMillis": "30000"},
+            },
+        ), patch(
+            "drive_admin.download_drive_recording", side_effect=download
+        ), patch(
+            "drive_admin.dashboard_request", side_effect=dashboard
+        ), patch("drive_admin.held_upload") as upload:
+            transfer_drive_recording_to_github(recording["drive_id"], "copy")
+
+        self.assertEqual(upload.call_args.args[1:], (
+            recording["filename"],
+            "alice",
+            "room",
+            "20261108_120000",
+            1,
+            30,
+        ))
 
     def test_github_migration_batch_skips_oversized_file_without_blocking_later_files(self):
         recordings = [
@@ -134,11 +249,14 @@ class DriveAdminTests(unittest.TestCase):
         output = io.StringIO()
 
         def dashboard(path, method="GET", body=None):
-            return {"held": []} if path == "/api/internal/held" else {"recordings": recordings}
+            self.assertEqual(path, "/api/internal/held")
+            return {"held": []}
 
         with patch("drive_admin.drive_accounts", return_value=[{"name": "drive1"}]), patch(
             "drive_admin.refresh_token", return_value="access-token"
         ), patch("drive_admin.dashboard_request", side_effect=dashboard), patch(
+            "drive_admin.livevault_drive_recordings", return_value=recordings
+        ), patch(
             "drive_admin.transfer_drive_recording_to_github",
             side_effect=[
                 GitHubStorageError(
@@ -206,11 +324,14 @@ class DriveAdminTests(unittest.TestCase):
         output = io.StringIO()
 
         def dashboard(path, method="GET", body=None):
-            return {"held": []} if path == "/api/internal/held" else {"recordings": recordings}
+            self.assertEqual(path, "/api/internal/held")
+            return {"held": []}
 
         with patch("drive_admin.drive_accounts", return_value=[{"name": "drive1"}]), patch(
             "drive_admin.refresh_token", return_value="access-token"
         ), patch("drive_admin.dashboard_request", side_effect=dashboard), patch(
+            "drive_admin.livevault_drive_recordings", return_value=recordings
+        ), patch(
             "drive_admin.transfer_drive_recording_to_github",
             side_effect=[None, APIError(403)],
         ), redirect_stdout(output), self.assertRaisesRegex(RuntimeError, "batch stopped"):
@@ -240,6 +361,7 @@ class DriveAdminTests(unittest.TestCase):
             "name": recording["filename"],
             "size": "5",
             "trashed": False,
+            "videoMediaMetadata": {"durationMillis": "30000"},
         }), patch("drive_admin.download_drive_recording", side_effect=download), patch(
             "drive_admin.dashboard_request", return_value={"held": []}
         ), patch("drive_admin.held_upload") as upload, patch(
@@ -253,7 +375,7 @@ class DriveAdminTests(unittest.TestCase):
             )
 
         upload.assert_called_once()
-        delete.assert_called_once_with(recording["drive_id"], "access-token")
+        delete.assert_called_once_with(recording["drive_id"], "access-token", recording)
 
     def test_failed_github_upload_keeps_drive_source(self):
         recording = {
@@ -275,6 +397,7 @@ class DriveAdminTests(unittest.TestCase):
             "name": recording["filename"],
             "size": "5",
             "trashed": False,
+            "videoMediaMetadata": {"durationMillis": "30000"},
         }), patch("drive_admin.download_drive_recording", side_effect=download), patch(
             "drive_admin.dashboard_request", return_value={"held": []}
         ), patch("drive_admin.held_upload", side_effect=RuntimeError("GitHub unavailable")), patch(
@@ -771,7 +894,7 @@ class DriveAdminTests(unittest.TestCase):
             "drive_admin.drive_file",
             return_value={"id": recording["drive_id"], "name": "unrelated.mp4"},
         ), patch("drive_admin.api_request") as drive_request, self.assertRaisesRegex(
-            RuntimeError, "did not match the dashboard recording"
+            RuntimeError, "did not match the recording metadata"
         ):
             delete_recording(recording["drive_id"], "access-token")
 

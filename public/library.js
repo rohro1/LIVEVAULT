@@ -1,42 +1,90 @@
 (() => {
   "use strict";
   const dashboard = document.querySelector("#dashboard");
-  const recordingsBody = document.querySelector("#recordings");
-  const anchor = recordingsBody ? recordingsBody.closest("section") : null;
-  if (!dashboard || !anchor) return;
+  const driveBody = document.querySelector("#recordings");
+  const anchor = driveBody ? driveBody.closest("section") : null;
+  if (!dashboard || !anchor || document.querySelector("#gh-library")) return;
 
-  const stylesheet = document.createElement("link");
-  stylesheet.rel = "stylesheet";
-  stylesheet.href = "/library.css";
-  document.head.append(stylesheet);
-
-  anchor.insertAdjacentHTML("beforebegin", `
+  const TEMPLATE = `
+    <section class="panel" id="gh-transfer-panel">
+      <div class="section-title">
+        <div>
+          <h2>Drive to GitHub transfer</h2>
+          <p>Copy recordings that are in Google Drive but not yet in your GitHub library.</p>
+        </div>
+        <div class="row-actions">
+          <button id="gh-open-picker" type="button">Move from Drive</button>
+        </div>
+      </div>
+      <div class="lv-stats">
+        <div class="lv-stat"><b id="gh-stat-github">-</b><span>In GitHub</span></div>
+        <div class="lv-stat"><b id="gh-stat-drive">-</b><span>Drive records</span></div>
+        <div class="lv-stat"><b id="gh-stat-pending">-</b><span>Waiting to move</span></div>
+        <div class="lv-stat"><b id="gh-stat-missing">-</b><span>Unavailable</span></div>
+      </div>
+      <p id="gh-notice" class="gh-notice" role="status" aria-live="polite"></p>
+      <div id="gh-picker" class="gh-picker hidden">
+        <div class="gh-picker-head">
+          <strong>Choose accounts to move</strong>
+          <div class="row-actions">
+            <button id="gh-select-all" class="secondary" type="button">Select all</button>
+            <button id="gh-select-none" class="secondary" type="button">Clear</button>
+          </div>
+        </div>
+        <ul id="gh-user-list" class="gh-user-list"></ul>
+        <div id="gh-estimate" class="gh-estimate"></div>
+        <div class="row-actions">
+          <button id="gh-close-picker" class="secondary" type="button">Close</button>
+          <button id="gh-retry-missing" class="secondary" type="button">Retry unavailable</button>
+          <button id="gh-start" type="button">Start transfer</button>
+        </div>
+      </div>
+      <div id="gh-job" class="gh-job hidden">
+        <div class="gh-job-head">
+          <strong>Current transfer</strong>
+          <span id="gh-job-pill" class="gh-pill">Queued</span>
+        </div>
+        <div id="gh-steps" class="gh-steps">
+          <span>Queued</span><span>Counting</span><span>Transferring</span><span>Finished</span>
+        </div>
+        <div id="gh-bar" class="gh-bar"><div id="gh-bar-fill" class="gh-bar-fill"></div></div>
+        <div class="gh-metrics">
+          <div class="lv-stat"><b id="gh-m-files">-</b><span>Files</span></div>
+          <div class="lv-stat"><b id="gh-m-size">-</b><span>Size</span></div>
+          <div class="lv-stat"><b id="gh-m-speed">-</b><span>Speed</span></div>
+          <div class="lv-stat"><b id="gh-m-eta">-</b><span>Time left</span></div>
+        </div>
+        <p id="gh-current" class="gh-current"></p>
+        <div class="row-actions">
+          <a id="gh-run-link" class="hidden" target="_blank" rel="noopener noreferrer">Open run on GitHub</a>
+          <button id="gh-cancel" class="danger hidden" type="button">Stop transfer</button>
+        </div>
+      </div>
+      <div class="gh-log-head">
+        <strong>Transfer log</strong>
+        <div class="row-actions">
+          <label><input id="gh-problems" type="checkbox"> Problems only</label>
+          <button id="gh-copy-log" class="secondary" type="button">Copy</button>
+          <button id="gh-toggle-log" class="secondary" type="button" aria-expanded="false">Show log</button>
+        </div>
+      </div>
+      <div id="gh-log" class="gh-log hidden" role="log" aria-live="polite" aria-label="Drive to GitHub transfer log"></div>
+    </section>
     <section class="panel" id="gh-library">
       <div class="section-title">
         <div>
           <h2>GitHub video library</h2>
-          <p>Recordings stored in GitHub releases, 15 at a time. Combine column
-            filters, search all fields, and sort by start or upload date. Durations
-            are copied from the matching Drive entry when one exists.</p>
+          <p>Recordings stored in GitHub releases, 15 at a time. Combine column filters, search all fields, and sort by start or upload date.</p>
         </div>
         <div class="row-actions">
-          <button id="gh-toggle-log" class="secondary" type="button" aria-expanded="false">View transfer log</button>
           <button id="gh-refresh" class="secondary" type="button">Refresh library</button>
         </div>
       </div>
-      <div id="gh-transfer" class="gh-transfer">
-        <div class="gh-transfer-track"><div id="gh-transfer-fill" class="gh-transfer-fill"></div></div>
-        <p id="gh-transfer-label" class="gh-transfer-label">Loading transfer status...</p>
-      </div>
-      <pre id="gh-log" class="diagnostic-log hidden" role="log" aria-live="polite" aria-label="Drive to GitHub transfer log"></pre>
-      <p id="gh-notice" class="gh-notice" role="status" aria-live="polite"></p>
       <form id="gh-filter-form" class="recording-toolbar">
-        <label>
-          Search all columns
+        <label>Search all columns
           <input name="search" data-library-filter type="search" maxlength="100" placeholder="Search recordings">
         </label>
-        <label>
-          Sort by
+        <label>Sort by
           <select name="sort" data-library-filter>
             <option value="uploaded_desc">Uploaded: newest first</option>
             <option value="uploaded_asc">Uploaded: oldest first</option>
@@ -52,14 +100,8 @@
           <table>
             <thead>
               <tr>
-                <th>Account</th>
-                <th>Started (New York)</th>
-                <th>Uploaded (New York)</th>
-                <th>Part</th>
-                <th>Size</th>
-                <th>GitHub file</th>
-                <th>Duration</th>
-                <th>Actions</th>
+                <th>Account</th><th>Started (New York)</th><th>Uploaded (New York)</th><th>Part</th>
+                <th>Size</th><th>GitHub file</th><th>Duration</th><th>Actions</th>
               </tr>
               <tr class="recording-filter-row">
                 <th>
@@ -122,104 +164,79 @@
           </nav>
         </div>
       </div>
-    </section>`);
+    </section>`;
+  anchor.insertAdjacentHTML("beforebegin", TEMPLATE);
 
   const $ = (selector) => document.querySelector(selector);
-  const body = $("#gh-recordings");
-  const notice = $("#gh-notice");
-  const countOutput = $("#gh-count");
-  const pageLabel = $("#gh-page");
-  const pagination = $("#gh-pagination");
-  const accountFilter = $("#gh-filter-account");
-  const toggleLog = $("#gh-toggle-log");
-  const refreshButton = $("#gh-refresh");
-  const logBox = $("#gh-log");
-  const fill = $("#gh-transfer-fill");
-  const label = $("#gh-transfer-label");
-  const filters = [...document.querySelectorAll("[data-library-filter]")];
+  const DEFAULT_RATE = 6 * 1024 * 1024;
+  const OPEN = new Set(["queued", "scanning", "running"]);
+  const notice = $("#gh-notice"), body = $("#gh-recordings"), countOutput = $("#gh-count");
+  const pageLabel = $("#gh-page"), pagination = $("#gh-pagination"), accountFilter = $("#gh-filter-account");
+  const refreshButton = $("#gh-refresh"), filters = [...document.querySelectorAll("[data-library-filter]")];
+  const picker = $("#gh-picker"), userList = $("#gh-user-list"), estimate = $("#gh-estimate");
+  const startButton = $("#gh-start"), openPicker = $("#gh-open-picker");
+  const jobBox = $("#gh-job"), logBox = $("#gh-log");
 
-  let pageState = { page: 1, pages: 0, total: 0 };
-  let requestId = 0;
-  let filterTimer = null;
-  let logOpen = false;
-  let runActive = false;
-  let syncing = false;
-  let lastAutoSync = 0;
-  let lastLibraryLoad = 0;
-  let lastTransferLoad = 0;
+  let plan = null, selected = new Set(), pageState = { page: 1, pages: 0, total: 0 };
+  let jobId = null, lastEventId = 0, logLines = [], jobActive = false, jobStatusSeen = null;
+  let ghVisible = false, logOpen = false, problemsOnly = false, syncing = false, busy = false;
+  let requestId = 0, filterTimer = null, lastLibraryLoad = 0, lastJobLoad = 0, lastPlanLoad = 0, lastAutoSync = 0;
 
   function showNotice(message, error = false) {
     notice.textContent = message;
     notice.classList.toggle("error", error);
   }
-
   async function api(path, options = {}) {
     const response = await fetch(path, {
-      credentials: "same-origin",
-      ...options,
+      credentials: "same-origin", ...options,
       headers: { ...(options.body ? { "Content-Type": "application/json" } : {}), ...options.headers },
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
     return result;
   }
-
   function safeUrl(value) {
     try {
       const url = new URL(value);
       const host = url.hostname;
-      return url.protocol === "https:" &&
-        (host === "github.com" || host.endsWith(".github.com") || host.endsWith(".githubusercontent.com"))
+      return url.protocol === "https:" && (host === "github.com" || host.endsWith(".github.com") || host.endsWith(".githubusercontent.com"))
         ? url.toString() : "";
-    } catch {
-      return "";
-    }
+    } catch { return ""; }
   }
-
   function formatBytes(bytes) {
-    if (!Number.isFinite(bytes)) return "—";
-    const units = ["B", "KB", "MB", "GB"];
-    let value = bytes;
-    let unit = 0;
+    if (!Number.isFinite(bytes)) return "-";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let value = bytes, unit = 0;
     while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
-    return `${value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+    return `${value.toFixed(unit === 0 ? 0 : unit >= 3 ? 2 : 1)} ${units[unit]}`;
   }
-
   function formatDuration(seconds) {
     if (!Number.isFinite(seconds) || seconds <= 0) return "Unavailable";
-    const total = Math.round(seconds);
-    const hours = Math.floor(total / 3600);
-    const minutes = Math.floor((total % 3600) / 60);
-    const rest = total % 60;
-    return hours ? `${hours}h ${minutes}m ${rest}s` : minutes ? `${minutes}m ${rest}s` : `${rest}s`;
+    const total = Math.round(seconds), h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+    return h ? `${h}h ${m}m ${s}s` : m ? `${m}m ${s}s` : `${s}s`;
   }
-
+  function formatEta(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return "-";
+    if (seconds < 60) return "under 1 min";
+    const m = Math.round(seconds / 60);
+    return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  }
   function formatUploadedTime(value) {
     const date = new Date(value);
-    if (!Number.isFinite(date.getTime())) return "—";
-    return date.toLocaleString([], {
-      year: "numeric", month: "short", day: "numeric",
-      hour: "numeric", minute: "2-digit", second: "2-digit",
-      timeZone: "America/New_York",
-    });
+    if (!Number.isFinite(date.getTime())) return "-";
+    return date.toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZone: "America/New_York" });
   }
-
   function link(text, href) {
     const safe = safeUrl(href);
     if (!safe) return document.createTextNode(text);
-    const anchorElement = document.createElement("a");
-    anchorElement.href = safe;
-    anchorElement.target = "_blank";
-    anchorElement.rel = "noopener noreferrer";
-    anchorElement.textContent = text;
-    return anchorElement;
+    const a = document.createElement("a");
+    a.href = safe; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = text;
+    return a;
   }
 
+  // ---------------------------------------------------------------- library table
   function libraryUrl() {
-    const params = new URLSearchParams({
-      page: String(pageState.page),
-      sort: filters.find((filter) => filter.name === "sort").value,
-    });
+    const params = new URLSearchParams({ page: String(pageState.page), sort: filters.find((f) => f.name === "sort").value });
     for (const filter of filters) {
       if (filter.name === "sort") continue;
       const value = filter.value.trim();
@@ -227,92 +244,57 @@
     }
     return `/api/gh/library?${params}`;
   }
-
   function renderLibrary(data) {
     body.replaceChildren();
     pageState = { page: data.page, pages: data.pages, total: data.total };
-    const selected = accountFilter.value;
+    const chosen = accountFilter.value;
     accountFilter.replaceChildren(new Option("All accounts", ""));
     for (const username of data.usernames) accountFilter.add(new Option(username, username));
-    accountFilter.value = data.usernames.includes(selected) ? selected : "";
-
+    accountFilter.value = data.usernames.includes(chosen) ? chosen : "";
     if (!data.recordings.length) {
-      const row = document.createElement("tr");
-      const cell = document.createElement("td");
-      cell.colSpan = 8;
-      cell.className = "empty-state";
-      cell.textContent = data.total
-        ? "No recordings match these filters."
+      const row = document.createElement("tr"), cell = document.createElement("td");
+      cell.colSpan = 8; cell.className = "empty-state";
+      cell.textContent = data.total ? "No recordings match these filters."
         : data.synced_at ? "No videos found in GitHub releases yet." : "Library has not been synced yet.";
-      row.append(cell);
-      body.append(row);
+      row.append(cell); body.append(row);
     }
-    for (const recording of data.recordings) {
-      const row = document.createElement("tr");
-      const started = recording.started_at;
-      const formatted = started.length === 15
-        ? `${started.slice(0, 4)}-${started.slice(4, 6)}-${started.slice(6, 8)} ${started.slice(9, 11)}:${started.slice(11, 13)}:${started.slice(13, 15)}`
-        : started;
-      for (const value of [recording.username, formatted, formatUploadedTime(recording.created_at)]) {
-        const cell = document.createElement("td");
-        cell.textContent = value;
-        row.append(cell);
+    for (const rec of data.recordings) {
+      const row = document.createElement("tr"), s = rec.started_at;
+      const started = s.length === 15 ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)} ${s.slice(9, 11)}:${s.slice(11, 13)}:${s.slice(13, 15)}` : s;
+      for (const value of [rec.username, started, formatUploadedTime(rec.created_at)]) {
+        const cell = document.createElement("td"); cell.textContent = value; row.append(cell);
       }
-      const partCell = document.createElement("td");
-      partCell.append(link(`part${String(recording.part_number).padStart(3, "0")}`, recording.release_url));
-      row.append(partCell);
-      const sizeCell = document.createElement("td");
-      sizeCell.textContent = formatBytes(recording.file_size);
-      row.append(sizeCell);
-      const fileCell = document.createElement("td");
-      fileCell.append(link("Open", recording.download_url));
-      row.append(fileCell);
-      const durationCell = document.createElement("td");
-      durationCell.textContent = formatDuration(recording.duration_seconds);
-      if (durationCell.textContent === "Unavailable") {
-        durationCell.title = "No matching Drive entry with a known duration.";
-      }
-      row.append(durationCell);
-      const actionsCell = document.createElement("td");
-      actionsCell.append(link("View release", recording.release_url));
-      row.append(actionsCell);
+      const part = document.createElement("td");
+      part.append(link(`part${String(rec.part_number).padStart(3, "0")}`, rec.release_url));
+      const size = document.createElement("td"); size.textContent = formatBytes(rec.file_size);
+      const file = document.createElement("td"); file.append(link("Open", rec.download_url));
+      const duration = document.createElement("td"); duration.textContent = formatDuration(rec.duration_seconds);
+      if (duration.textContent === "Unavailable") duration.title = "No matching Drive entry with a known duration.";
+      const actions = document.createElement("td"); actions.append(link("View release", rec.release_url));
+      row.append(part, size, file, duration, actions);
       body.append(row);
     }
     const first = data.total ? (data.page - 1) * data.page_size + 1 : 0;
-    const last = Math.min(data.page * data.page_size, data.total);
-    countOutput.textContent = data.total ? `Showing ${first}–${last} of ${data.total}` : "0 recordings";
+    countOutput.textContent = data.total ? `Showing ${first}-${Math.min(data.page * data.page_size, data.total)} of ${data.total}` : "0 recordings";
     pageLabel.textContent = `Page ${data.page} of ${Math.max(1, data.pages)}`;
     for (const button of pagination.querySelectorAll("button[data-gh-page-action]")) {
       const action = button.dataset.ghPageAction;
-      button.disabled = action === "first" || action === "previous"
-        ? data.page <= 1 : data.page >= data.pages;
+      button.disabled = action === "first" || action === "previous" ? data.page <= 1 : data.page >= data.pages;
     }
-    if (data.truncated) {
-      showNotice("Library sync hit its request budget; the newest releases are shown. Press Refresh library to continue.", true);
-    }
+    if (data.truncated) showNotice("Library sync hit its request budget; showing the newest releases. Press Refresh library to continue.", true);
   }
-
   async function syncLibrary(manual = false) {
     if (syncing) return null;
-    syncing = true;
-    refreshButton.disabled = true;
+    syncing = true; refreshButton.disabled = true;
     try {
       const result = await api("/api/gh/library/sync", { method: "POST", body: "{}" });
-      if (manual) {
-        showNotice(result.skipped
-          ? "Library was synced moments ago."
-          : `Library synced: ${result.assets} video(s) across ${result.releases} release(s).`);
-      }
+      if (manual) showNotice(result.skipped ? "Library was synced moments ago." : `Library synced: ${result.assets} video(s) in ${result.releases} release folder(s).`);
       return result;
     } catch (error) {
       showNotice(`Library sync failed: ${error.message}`, true);
       return null;
-    } finally {
-      syncing = false;
-      refreshButton.disabled = false;
-    }
+    } finally { syncing = false; refreshButton.disabled = false; }
   }
-
   async function loadLibrary() {
     const id = ++requestId;
     const data = await api(libraryUrl());
@@ -322,150 +304,247 @@
     if (data.stale && Date.now() - lastAutoSync > 5 * 60_000) {
       lastAutoSync = Date.now();
       if (await syncLibrary(false)) {
-        const refreshed = await api(libraryUrl());
-        if (id === requestId) renderLibrary(refreshed);
+        const fresh = await api(libraryUrl());
+        if (id === requestId) renderLibrary(fresh);
       }
     }
   }
-
   async function refreshLibrary() {
     try { await loadLibrary(); } catch (error) { showNotice(error.message, true); }
   }
 
-  function logClass(line) {
-    if (/failed|error|##\[error\]/i.test(line)) return "error";
-    if (/^WARNING:|not visible|skipped/i.test(line)) return "warn";
-    if (/complete|transferred|verified/i.test(line)) return "ok";
-    return "";
+  // ---------------------------------------------------------------- plan + picker
+  function renderStats() {
+    if (!plan) return;
+    $("#gh-stat-github").textContent = String(plan.totals.github_total);
+    $("#gh-stat-drive").textContent = String(plan.totals.drive_total);
+    $("#gh-stat-pending").textContent = plan.totals.pending ? `${plan.totals.pending} · ${formatBytes(plan.totals.pending_bytes)}` : "0";
+    $("#gh-stat-missing").textContent = String(plan.totals.unavailable);
   }
-
-  function renderTransfers(data) {
-    const run = data.run;
-    const total = data.library.dashboard_total;
-    const matched = data.library.matched;
-    const percent = total ? Math.min(100, Math.round((matched / total) * 100)) : 0;
-    runActive = Boolean(run && run.status !== "completed");
-    const failed = Boolean(run && run.status === "completed" && run.conclusion === "failure");
-    fill.style.width = `${runActive ? Math.max(percent, 4) : percent}%`;
-    fill.className = `gh-transfer-fill${runActive ? " running" : failed ? " failed" : ""}`;
-
-    const parts = [];
-    parts.push(total
-      ? `${matched} of ${total} dashboard recordings are in the GitHub library (${percent}%)`
-      : `${data.library.in_library} video(s) in the GitHub library`);
-    if (run) {
-      const when = new Date(run.updated_at || run.created_at).toLocaleString([], {
-        month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-        timeZone: "America/New_York",
+  function updateEstimate() {
+    if (!plan) return;
+    const chosen = plan.users.filter((u) => selected.has(u.username));
+    const files = chosen.reduce((t, u) => t + u.pending, 0);
+    const bytes = chosen.reduce((t, u) => t + u.pending_bytes, 0);
+    const measured = plan.rate_bps > 0;
+    const seconds = bytes / (measured ? plan.rate_bps : DEFAULT_RATE) + (measured ? 0 : files * 4);
+    estimate.textContent = files
+      ? `${files} file(s) · ${formatBytes(bytes)} · about ${formatEta(seconds)} (${measured ? "based on your last transfer" : "rough estimate"})`
+      : "Select at least one account that has files waiting.";
+    startButton.disabled = !files || jobActive;
+  }
+  function renderPicker() {
+    if (!plan) return;
+    userList.replaceChildren();
+    for (const user of plan.users) {
+      if (user.pending === 0) selected.delete(user.username);
+      const item = document.createElement("li"), label = document.createElement("label");
+      label.className = "gh-user";
+      const box = document.createElement("input");
+      box.type = "checkbox"; box.value = user.username; box.checked = selected.has(user.username); box.disabled = user.pending === 0;
+      const name = document.createElement("span"); name.className = "gh-user-name"; name.textContent = user.username;
+      const meta = document.createElement("span"); meta.className = "gh-user-meta";
+      meta.textContent = user.pending ? `${user.pending} to move · ${formatBytes(user.pending_bytes)}` : user.unavailable ? `${user.unavailable} unavailable` : "All in GitHub";
+      label.classList.toggle("is-checked", box.checked);
+      label.classList.toggle("is-done", user.pending === 0);
+      box.addEventListener("change", () => {
+        if (box.checked) selected.add(user.username); else selected.delete(user.username);
+        label.classList.toggle("is-checked", box.checked);
+        updateEstimate();
       });
-      parts.push(runActive
-        ? `Drive task running (${run.status})`
-        : `Last Drive task: ${run.conclusion || "unknown"} at ${when} ET`);
+      label.append(box, name, meta); item.append(label); userList.append(item);
     }
-    const last = data.last_transfer;
-    if (last) {
-      const stats = last.stats;
-      const bits = [`last transfer batch moved ${stats.transferred} file(s) (${formatBytes(stats.bytes)})`];
-      if (stats.skipped_missing) bits.push(`${stats.skipped_missing} not visible in Drive`);
-      if (stats.has_more === true) bits.push("more batches pending");
-      if (stats.has_more === false) bits.push("no more batches");
-      parts.push(bits.join(", "));
-    }
-    if (data.note && !logOpen) parts.push(data.note);
-    label.textContent = parts.join(" · ");
-
-    if (logOpen) {
-      logBox.replaceChildren();
-      const header = data.note ? [data.note] : [];
-      for (const text of header) {
-        const div = document.createElement("div");
-        div.className = "warn";
-        div.textContent = text;
-        logBox.append(div);
-      }
-      if (!data.lines.length && !header.length) {
-        const div = document.createElement("div");
-        div.textContent = "No transfer activity found yet.";
-        logBox.append(div);
-      }
-      for (const line of data.lines) {
-        const div = document.createElement("div");
-        div.className = logClass(line);
-        div.textContent = line;
-        logBox.append(div);
-      }
-      if (run && safeUrl(run.url)) {
-        const div = document.createElement("div");
-        div.append(link("Open this run on GitHub", run.url));
-        logBox.append(div);
-      }
-      logBox.scrollTop = logBox.scrollHeight;
-    }
+    updateEstimate();
+  }
+  async function loadPlan() {
+    plan = await api("/api/gh/plan");
+    lastPlanLoad = Date.now();
+    renderStats();
+    if (!picker.classList.contains("hidden")) renderPicker();
   }
 
-  async function loadTransfers() {
-    const data = await api(`/api/gh/transfers${logOpen ? "?log=1" : ""}`);
-    renderTransfers(data);
-    lastTransferLoad = Date.now();
+  // ---------------------------------------------------------------- job + log
+  function renderLog() {
+    logBox.replaceChildren();
+    const lines = problemsOnly ? logLines.filter((l) => l.level === "warn" || l.level === "error") : logLines;
+    if (!lines.length) {
+      const empty = document.createElement("div");
+      empty.className = "info";
+      empty.textContent = logLines.length ? "No problems logged." : "No transfer activity yet.";
+      logBox.append(empty);
+      return;
+    }
+    for (const line of lines) {
+      const row = document.createElement("div"), time = document.createElement("time"), text = document.createElement("span");
+      row.className = line.level;
+      time.textContent = new Date(line.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit", timeZone: "America/New_York" });
+      text.textContent = line.message;
+      row.append(time, text); logBox.append(row);
+    }
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+  function applyLogOpen() {
+    logBox.classList.toggle("hidden", !logOpen);
+    $("#gh-toggle-log").textContent = logOpen ? "Hide log" : "Show log";
+    $("#gh-toggle-log").setAttribute("aria-expanded", String(logOpen));
+    if (logOpen) renderLog();
+  }
+  function renderJob(data) {
+    const job = data.job;
+    if (!job) { jobBox.classList.add("hidden"); return; }
+    jobBox.classList.remove("hidden");
+    const status = job.status, terminal = !OPEN.has(status);
+    const stage = { queued: 0, scanning: 1, running: 2, completed: 3, failed: 3, cancelled: 3 }[status];
+    const reached = job.total_bytes > 0 ? 2 : job.started_at ? 1 : 0;
+    [...$("#gh-steps").children].forEach((step, i) => {
+      step.className = "";
+      if (status === "completed") step.className = "is-done";
+      else if (status === "failed" || status === "cancelled") step.className = i < reached ? "is-done" : i === reached ? "is-failed" : "";
+      else step.className = i < stage ? "is-done" : i === stage ? "is-active" : "";
+    });
+    const pill = $("#gh-job-pill");
+    pill.className = `gh-pill ${status}`;
+    pill.textContent = data.stalled ? "Stalled" : { queued: "Queued", scanning: "Counting", running: "Transferring", completed: "Finished", failed: "Failed", cancelled: "Stopped" }[status];
+
+    const partial = status === "running" ? (job.current_size || 0) * (job.current_pct || 0) / 100 : 0;
+    const doneBytes = Math.min(job.total_bytes || 0, job.done_bytes + partial);
+    const pct = status === "completed" ? 100 : job.total_bytes ? (doneBytes / job.total_bytes) * 100 : 0;
+    const bar = $("#gh-bar");
+    bar.className = `gh-bar${status === "scanning" || status === "queued" ? " is-scanning" : status === "running" && !data.stalled ? " is-running" : status === "failed" ? " is-failed" : ""}`;
+    $("#gh-bar-fill").style.width = `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`;
+
+    const started = Date.parse(job.started_at || job.created_at);
+    const end = terminal && job.finished_at ? Date.parse(job.finished_at) : Date.now();
+    const elapsed = Math.max(0, (end - started) / 1000);
+    const speed = elapsed >= 8 && doneBytes > 0 ? doneBytes / elapsed : 0;
+    $("#gh-m-files").textContent = job.total_files ? `${job.done_files} / ${job.total_files}${job.failed_files ? ` (${job.failed_files} failed)` : ""}` : String(job.done_files);
+    $("#gh-m-size").textContent = job.total_bytes ? `${formatBytes(doneBytes)} / ${formatBytes(job.total_bytes)}` : "-";
+    $("#gh-m-speed").textContent = speed ? `${formatBytes(speed)}/s` : "-";
+    $("#gh-m-eta").textContent = terminal ? (job.finished_at ? formatEta(elapsed) : "-")
+      : speed && job.total_bytes ? formatEta((job.total_bytes - doneBytes) / speed) : "Calculating";
+    const current = $("#gh-current");
+    current.classList.toggle("warn", Boolean(data.stalled));
+    current.textContent = data.stalled ? "No update from the worker for over 10 minutes. It may have stopped; check the run on GitHub."
+      : status === "queued" ? "Waiting for GitHub to start the transfer worker, usually under a minute."
+      : status === "scanning" ? "Counting what is already in GitHub and what is left in Drive."
+      : status === "running" ? (job.current_file ? `${job.current_phase || "Working on"} ${job.current_file} (${Math.round(job.current_pct || 0)}%)` : "Starting the next file.")
+      : `${job.done_files} moved, ${job.failed_files} failed, ${job.skipped_files} skipped.`;
+    const run = $("#gh-run-link");
+    run.classList.toggle("hidden", !safeUrl(job.run_url));
+    if (safeUrl(job.run_url)) run.href = safeUrl(job.run_url);
+    $("#gh-cancel").classList.toggle("hidden", !(OPEN.has(status) && !terminal));
+  }
+  async function loadJob() {
+    const data = await api(`/api/gh/transfer?after=${jobId ? lastEventId : 0}&job=${encodeURIComponent(jobId || "")}`);
+    lastJobLoad = Date.now();
+    if (data.job && data.job.job_id !== jobId) { jobId = data.job.job_id; logLines = []; lastEventId = 0; }
+    if (data.events.length) {
+      logLines.push(...data.events);
+      logLines = logLines.slice(-500);
+      lastEventId = data.events[data.events.length - 1].id;
+      if (logOpen) renderLog();
+    }
+    const wasActive = jobActive;
+    jobActive = Boolean(data.active);
+    if (jobActive) document.documentElement.dataset.transfer = "running"; else delete document.documentElement.dataset.transfer;
+    openPicker.disabled = jobActive;
+    renderJob(data);
+    if (wasActive && !jobActive) {
+      showNotice(data.job && data.job.status === "completed" ? "Transfer finished. Refreshing the library." : "Transfer ended. Check the log for details.", data.job && data.job.status === "failed");
+      await syncLibrary(false);
+      await loadPlan().catch(() => {});
+      await refreshLibrary();
+    }
+    if (jobActive && !logOpen && !jobStatusSeen) { logOpen = true; applyLogOpen(); }
+    jobStatusSeen = jobActive ? "active" : null;
+    updateEstimate();
   }
 
+  // ---------------------------------------------------------------- events
   for (const filter of filters) {
     const eventName = filter.type === "search" || filter.type === "number" ? "input" : "change";
     filter.addEventListener(eventName, () => {
       pageState.page = 1;
-      if (eventName === "input") {
-        clearTimeout(filterTimer);
-        filterTimer = setTimeout(refreshLibrary, 250);
-      } else {
-        refreshLibrary();
-      }
+      if (eventName === "input") { clearTimeout(filterTimer); filterTimer = setTimeout(refreshLibrary, 250); }
+      else refreshLibrary();
     });
   }
-  $("#gh-filter-form").addEventListener("submit", (event) => event.preventDefault());
+  $("#gh-filter-form").addEventListener("submit", (e) => e.preventDefault());
   $("#gh-clear-filters").addEventListener("click", () => {
-    for (const filter of filters) filter.value = filter.name === "sort" ? "uploaded_desc" : "";
-    pageState.page = 1;
-    refreshLibrary();
+    for (const f of filters) f.value = f.name === "sort" ? "uploaded_desc" : "";
+    pageState.page = 1; refreshLibrary();
   });
   pagination.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-gh-page-action]");
     if (!button || button.disabled) return;
-    const lastPage = Math.max(1, pageState.pages);
-    pageState.page = {
-      first: 1,
-      previous: pageState.page - 1,
-      next: pageState.page + 1,
-      last: lastPage,
-    }[button.dataset.ghPageAction];
+    pageState.page = { first: 1, previous: pageState.page - 1, next: pageState.page + 1, last: Math.max(1, pageState.pages) }[button.dataset.ghPageAction];
     refreshLibrary();
-  });
-  toggleLog.addEventListener("click", async () => {
-    logOpen = !logOpen;
-    logBox.classList.toggle("hidden", !logOpen);
-    toggleLog.setAttribute("aria-expanded", String(logOpen));
-    toggleLog.textContent = logOpen ? "Hide transfer log" : "View transfer log";
-    if (logOpen) {
-      logBox.textContent = "Loading transfer log...";
-      try { await loadTransfers(); } catch (error) { logBox.textContent = error.message; }
-    }
   });
   refreshButton.addEventListener("click", async () => {
     showNotice("Syncing GitHub releases...");
     await syncLibrary(true);
     await refreshLibrary();
-    try { await loadTransfers(); } catch (error) { showNotice(error.message, true); }
+    await loadPlan().catch((e) => showNotice(e.message, true));
+  });
+  openPicker.addEventListener("click", async () => {
+    if (!picker.classList.contains("hidden")) { picker.classList.add("hidden"); return; }
+    try {
+      await loadPlan();
+      selected = new Set(plan.users.filter((u) => u.pending > 0).map((u) => u.username));
+      picker.classList.remove("hidden");
+      renderPicker();
+    } catch (error) { showNotice(error.message, true); }
+  });
+  $("#gh-close-picker").addEventListener("click", () => picker.classList.add("hidden"));
+  $("#gh-select-all").addEventListener("click", () => {
+    if (!plan) return;
+    selected = new Set(plan.users.filter((u) => u.pending > 0).map((u) => u.username)); renderPicker();
+  });
+  $("#gh-select-none").addEventListener("click", () => { selected.clear(); renderPicker(); });
+  $("#gh-retry-missing").addEventListener("click", async () => {
+    try { await api("/api/gh/transfer/retry-unavailable", { method: "POST", body: "{}" }); await loadPlan(); showNotice("Unavailable files will be retried on the next transfer."); }
+    catch (error) { showNotice(error.message, true); }
+  });
+  startButton.addEventListener("click", async () => {
+    startButton.disabled = true;
+    try {
+      await api("/api/gh/transfer", { method: "POST", body: JSON.stringify({ accounts: [...selected] }) });
+      picker.classList.add("hidden");
+      jobId = null; lastEventId = 0; logLines = []; logOpen = true; applyLogOpen();
+      showNotice("Transfer queued.");
+      await loadJob();
+    } catch (error) { showNotice(error.message, true); }
+    finally { updateEstimate(); }
+  });
+  $("#gh-cancel").addEventListener("click", async () => {
+    if (!window.confirm("Stop the transfer? Files already copied stay in GitHub.")) return;
+    try { await api("/api/gh/transfer/cancel", { method: "POST", body: "{}" }); await loadJob(); }
+    catch (error) { showNotice(error.message, true); }
+  });
+  $("#gh-toggle-log").addEventListener("click", () => { logOpen = !logOpen; applyLogOpen(); });
+  $("#gh-problems").addEventListener("change", (e) => { problemsOnly = e.target.checked; renderLog(); });
+  $("#gh-copy-log").addEventListener("click", async () => {
+    const text = logLines.map((l) => `[${new Date(l.created_at).toISOString()}] ${l.level.toUpperCase()} ${l.message}`).join("\n");
+    try { await navigator.clipboard.writeText(text); showNotice("Log copied."); } catch { showNotice("Could not copy the log.", true); }
+  });
+  window.addEventListener("lv:tab", (event) => {
+    ghVisible = event.detail.tab === "github";
+    if (ghVisible) { lastLibraryLoad = 0; lastPlanLoad = 0; lastJobLoad = 0; tick(); }
   });
 
-  async function tick() {
-    if (dashboard.classList.contains("hidden")) return;
-    const now = Date.now();
-    try {
-      if (now - lastLibraryLoad >= 30_000) await loadLibrary();
-      if (now - lastTransferLoad >= (logOpen || runActive ? 10_000 : 30_000)) await loadTransfers();
-    } catch (error) {
-      if (error.message !== "Please log in") showNotice(error.message, true);
-    }
+  async function safe(task) {
+    try { await task(); } catch (error) { if (error.message !== "Please log in") showNotice(error.message, true); }
   }
-  window.setInterval(tick, 5_000);
+  async function tick() {
+    if (busy || document.hidden || dashboard.classList.contains("hidden")) return;
+    busy = true;
+    try {
+      const now = Date.now();
+      if (now - lastJobLoad >= (jobActive ? 3000 : ghVisible ? 15_000 : 60_000)) await safe(loadJob);
+      if (ghVisible && now - lastLibraryLoad >= 30_000) await safe(loadLibrary);
+      if (ghVisible && now - lastPlanLoad >= 60_000) await safe(loadPlan);
+    } finally { busy = false; }
+  }
+  window.setInterval(tick, 2000);
   tick();
 })();

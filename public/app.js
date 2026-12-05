@@ -1227,8 +1227,8 @@ for (const [button, mode] of [
   button.addEventListener("click", async () => {
     const isMove = mode === "move";
     const prompt = isMove
-      ? "Move ALL LIVEVAULT-tracked recordings from every configured Drive account to GitHub? Each Drive file is deleted only after a matching, verified GitHub copy exists. Files that fail or exceed GitHub's per-file limit stay in Drive. For gradual migration, use the drive-to-github-batch workflow action."
-      : "Copy ALL LIVEVAULT-tracked recordings from every configured Drive account to GitHub? This can use substantial transfer time and GitHub storage. Drive originals will remain. For gradual migration, use the drive-to-github-batch workflow action.";
+      ? "Move all matching recordings found inside the LIVEVAULT folders on configured Drive accounts to GitHub? Each Drive file is deleted only after a matching, verified GitHub copy exists. Files that fail or exceed GitHub's per-file limit stay in Drive. For gradual migration, use the drive-to-github-batch workflow action."
+      : "Copy all matching recordings found inside the LIVEVAULT folders on configured Drive accounts to GitHub? Drive is scanned directly, not the dashboard's recording list. This can use substantial transfer time and GitHub storage. Drive originals will remain. For gradual migration, use the drive-to-github-batch workflow action.";
     if (!window.confirm(prompt)) return;
 
     driveCopyAllToGitHubButton.disabled = true;
@@ -1239,7 +1239,7 @@ for (const [button, mode] of [
         body: JSON.stringify({ mode }),
       });
       showNotice(
-        `${isMove ? "Move" : "Copy"} of all tracked Drive recordings to GitHub queued. ` +
+        `${isMove ? "Move" : "Copy"} of Drive recordings to GitHub queued. ` +
         "The Drive-admin workflow logs per-file results; failed files remain in Drive.",
       );
     } catch (error) {

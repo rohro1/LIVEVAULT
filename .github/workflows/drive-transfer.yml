@@ -1,0 +1,44 @@
+name: Transfer Drive to GitHub
+run-name: transfer-${{ inputs.job_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Dashboard job id
+        required: true
+        type: string
+      accounts:
+        description: Comma separated accounts, or all
+        required: true
+        default: all
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: livevault-transfer
+  cancel-in-progress: false
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      JOB_ID: ${{ inputs.job_id }}
+      ACCOUNTS: ${{ inputs.accounts }}
+      LIBRARY_REPOSITORY: ${{ vars.LIBRARY_REPOSITORY || github.repository }}
+      LIBRARY_GITHUB_TOKEN: ${{ secrets.LIBRARY_GITHUB_PAT || secrets.GITHUB_TOKEN }}
+      DRIVE_CLIENT_ID: ${{ secrets.DRIVE_CLIENT_ID }}
+      DRIVE_CLIENT_SECRET: ${{ secrets.DRIVE_CLIENT_SECRET }}
+      DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
+      DRIVE2_CLIENT_ID: ${{ secrets.DRIVE2_CLIENT_ID }}
+      DRIVE2_CLIENT_SECRET: ${{ secrets.DRIVE2_CLIENT_SECRET }}
+      DRIVE2_REFRESH_TOKEN: ${{ secrets.DRIVE2_REFRESH_TOKEN }}
+      DASHBOARD_API_URL: ${{ vars.DASHBOARD_API_URL }}
+      DASHBOARD_API_TOKEN: ${{ secrets.DASHBOARD_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Move recordings from Drive to GitHub
+        run: python3 engine/drive_to_github.py "$JOB_ID" "$ACCOUNTS"
+      - name: Report unexpected stop to dashboard
+        if: failure() || cancelled()
+        continue-on-error: true
+        run: python3 engine/drive_to_github.py --fail "$JOB_ID"
